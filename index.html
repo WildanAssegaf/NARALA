@@ -4,17 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#12372A">
-  <title>NARALA — Keuangan Pribadi</title>
+  <title>NARALA — Keuangan Keluarga</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='11' fill='%2312372A'/%3E%3Cpath d='M10 30V10h6l8 11V10h6v20h-6l-8-11v11z' fill='%23F6F3E9'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=4">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/lucide@0.468.0/dist/umd/lucide.min.js"></script>
 </head>
 <body>
-  <!-- Simbol NARALA: huruf N dari dua pilar (pemasukan, pengeluaran) dan satu penghubung (saldo) -->
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <symbol id="logo" viewBox="0 0 40 40">
       <rect width="40" height="40" rx="11" fill="#12372A"/>
@@ -23,12 +22,11 @@
     </symbol>
   </svg>
 
-  <!-- Layar awal: memuat / login -->
   <div id="gate" class="gate">
     <div class="gate-box">
       <svg class="gate-logo"><use href="#logo"/></svg>
       <h1>NARALA</h1>
-      <p>Tahu persis berapa yang aman dipakai hari ini.</p>
+      <p>Kelola gaji, TPG, tabungan anak, dan batas harian keluarga dalam satu tempat.</p>
       <p id="gate-msg" class="gate-msg">Memuat aplikasi…</p>
       <button id="btn-login" class="btn primary" hidden><i data-lucide="log-in"></i>Masuk dengan Google</button>
     </div>
@@ -64,10 +62,10 @@
           <div class="hero" id="hero"></div>
           <dl class="ledger" id="ledger"></dl>
           <div class="grid-2">
-            <article class="panel"><h2>Alokasi pendapatan</h2><div class="chart"><canvas id="c-alokasi"></canvas></div></article>
+            <article class="panel"><h2>Alokasi rencana bulanan</h2><div class="chart"><canvas id="c-alokasi"></canvas></div></article>
             <article class="panel"><h2>Pengeluaran harian</h2><div class="chart"><canvas id="c-harian"></canvas></div></article>
             <article class="panel"><h2>Pemasukan dan pengeluaran</h2><div class="chart"><canvas id="c-banding"></canvas></div></article>
-            <article class="panel"><h2>Pertumbuhan dana darurat</h2><div class="chart"><canvas id="c-darurat"></canvas></div></article>
+            <article class="panel"><h2>Tabungan &amp; dana darurat</h2><div class="chart"><canvas id="c-darurat"></canvas></div></article>
           </div>
           <article class="panel">
             <div class="panel-head"><h2>Transaksi terakhir</h2><a href="#transaksi">Lihat semua</a></div>
@@ -93,51 +91,70 @@
         <!-- ANGGARAN -->
         <section class="page" id="page-anggaran">
           <article class="panel">
-            <h2>Periode berjalan</h2>
+            <div class="panel-head">
+              <h2>Siklus berjalan</h2>
+              <button type="button" class="btn sm" data-action="apply-template"><i data-lucide="sparkles"></i>Terapkan pola Rp7 jt</button>
+            </div>
             <form id="budget-form" class="form-grid">
-              <label>Tanggal mulai (gajian)<input type="date" name="mulai" required></label>
-              <label>Jumlah hari<input type="number" name="hari" min="1" max="62" required></label>
-              <label>Gaji bulanan<input name="gaji" data-money required></label>
-              <label>Anggaran harian (makan dan kebutuhan)<input name="anggaran" data-money required></label>
-              <label>Alokasi dana darurat<input name="alokasi" data-money required></label>
-              <label>Saldo bawaan periode lalu<input name="saldoAwal" data-money></label>
-              <button class="btn primary">Simpan anggaran</button>
+              <label>Bulan siklus<select name="bulan" id="budget-month"></select></label>
+              <label>Tanggal mulai siklus<input type="date" name="mulai" required></label>
+              <label>Estimasi jumlah hari<input type="number" name="hari" min="1" max="62" required></label>
+              <label>Target Gaji<input name="gajiRencana" data-money required></label>
+              <label>Target TPG / Sertifikasi<input name="tpgRencana" data-money required></label>
+              <label>Anggaran kebutuhan harian<input name="anggaran" data-money required></label>
+              <label>Alokasi Tabungan Keluarga &amp; Anak<input name="alokasiTabungan" data-money required></label>
+              <label>Alokasi Dana Darurat Keluarga<input name="alokasi" data-money required></label>
+              <label>Saldo bawaan siklus lalu<input name="saldoAwal" data-money></label>
+              <button class="btn primary">Simpan rencana</button>
             </form>
-            <p id="unallocated" class="note"></p>
+            <div id="budget-guide"></div>
           </article>
           <article class="panel">
-            <div class="panel-head"><h2>Pengeluaran tetap</h2><button class="btn" data-action="add-fixed"><i data-lucide="plus"></i>Tambah</button></div>
-            <p class="muted">Tandai sudah dibayar agar mengurangi saldo.</p>
+            <div class="panel-head"><h2>Kebutuhan utama (tagihan tetap)</h2><button class="btn" data-action="add-fixed"><i data-lucide="plus"></i>Tambah</button></div>
+            <p class="muted">Centang sudah dibayar agar mengurangi sisa saldo kas.</p>
             <ul class="list" id="fixed-list"></ul>
           </article>
         </section>
 
-        <!-- DANA DARURAT -->
+        <!-- TABUNGAN & DANA DARURAT -->
         <section class="page" id="page-darurat">
-          <article class="panel df-head" id="df-head"></article>
+          <div class="savings-grid" id="df-cards"></div>
           <div class="row">
-            <button class="btn primary" data-action="df-setor"><i data-lucide="arrow-down-to-line"></i>Setor</button>
-            <button class="btn" data-action="df-tarik"><i data-lucide="arrow-up-from-line"></i>Tarik</button>
+            <button class="btn primary" data-action="tab-setor"><i data-lucide="piggy-bank"></i>Setor tabungan</button>
+            <button class="btn" data-action="tab-tarik"><i data-lucide="arrow-up-from-line"></i>Tarik tabungan</button>
+            <button class="btn primary" data-action="df-setor"><i data-lucide="shield-plus"></i>Setor darurat</button>
+            <button class="btn" data-action="df-tarik"><i data-lucide="arrow-up-from-line"></i>Tarik darurat</button>
             <button class="btn" data-action="df-target"><i data-lucide="target"></i>Ubah target</button>
           </div>
-          <article class="panel"><h2>Grafik pertumbuhan</h2><div class="chart"><canvas id="c-darurat2"></canvas></div></article>
-          <article class="panel"><h2>Riwayat</h2><ul class="list" id="df-list"></ul></article>
+          <article class="panel"><h2>Pertumbuhan tabungan &amp; dana darurat</h2><div class="chart"><canvas id="c-darurat2"></canvas></div></article>
+          <article class="panel">
+            <div class="panel-head">
+              <h2>Riwayat setoran &amp; penarikan</h2>
+              <select id="df-filter" class="inline-select" aria-label="Filter kantong">
+                <option value="">Semua kantong</option>
+                <option value="tabungan">Tabungan Keluarga &amp; Anak</option>
+                <option value="darurat">Dana Darurat Keluarga</option>
+              </select>
+            </div>
+            <ul class="list" id="df-list"></ul>
+          </article>
         </section>
 
-        <!-- RIWAYAT -->
+        <!-- SIKLUS JAN-DES -->
         <section class="page" id="page-riwayat">
-          <div class="row"><button class="btn primary" data-action="new-period"><i data-lucide="calendar-plus"></i>Mulai periode baru</button></div>
-          <article class="panel"><h2>Perbandingan antarperiode</h2><div class="chart"><canvas id="c-riwayat"></canvas></div></article>
-          <div id="history-list"></div>
+          <div class="year-bar" id="year-bar"></div>
+          <dl class="ledger year-kpi" id="year-kpi"></dl>
+          <article class="panel"><h2>Perbandingan pemasukan &amp; pengeluaran (Jan–Des)</h2><div class="chart"><canvas id="c-riwayat"></canvas></div></article>
+          <div class="cycle-grid" id="cycle-grid"></div>
         </section>
 
         <!-- LAPORAN -->
         <section class="page" id="page-laporan">
           <div class="filters no-print">
-            <label class="grow">Periode<select id="report-period"></select></label>
+            <label class="grow">Siklus<select id="report-period"></select></label>
             <button class="btn primary" data-action="print"><i data-lucide="printer"></i>Cetak / Simpan PDF</button>
-            <button class="btn" data-action="csv"><i data-lucide="file-down"></i>CSV periode</button>
-            <button class="btn" data-action="csv-all"><i data-lucide="table"></i>CSV rekap bulanan</button>
+            <button class="btn" data-action="csv"><i data-lucide="file-down"></i>CSV siklus</button>
+            <button class="btn" data-action="csv-all"><i data-lucide="table"></i>CSV rekap Jan–Des</button>
           </div>
           <div id="report" class="report"></div>
         </section>
@@ -161,12 +178,14 @@
             </div>
           </article>
           <article class="panel">
-            <h2>Preferensi dan akun</h2>
+            <h2>Default penghasilan &amp; akun</h2>
             <form id="pref-form" class="form-grid">
-              <label>Tanggal gajian tiap bulan<input type="number" name="tglGajian" min="1" max="31" required></label>
+              <label>Perkiraan tanggal gajian<input type="number" name="tglGajian" min="1" max="31" required></label>
+              <label>Default Gaji bulanan<input name="gajiDefault" data-money required></label>
+              <label>Default TPG / Sertifikasi<input name="tpgDefault" data-money required></label>
               <button class="btn">Simpan</button>
             </form>
-            <p class="muted" id="account"></p>
+            <p class="muted" id="account" style="margin-top:.8rem"></p>
             <div class="row">
               <button class="btn" data-action="theme"><i data-lucide="sun-moon"></i>Mode terang / gelap</button>
               <button class="btn danger" data-action="logout"><i data-lucide="log-out"></i>Keluar</button>
@@ -184,9 +203,8 @@
   <div id="toasts" aria-live="polite"></div>
   <div id="loading" class="loading" hidden><span></span></div>
 
-  <script type="module" src="script.js"></script>
+  <script type="module" src="script.js?v=4"></script>
   <script>
-    // Jika modul gagal dimuat (offline pada kunjungan pertama), beri tahu pengguna.
     setTimeout(function () {
       if (!window.naralaReady) document.getElementById('gate-msg').textContent =
         'Aplikasi gagal dimuat. Periksa koneksi internet, lalu muat ulang halaman. Jalankan lewat server web, bukan file://';
