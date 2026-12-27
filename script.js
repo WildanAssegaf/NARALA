@@ -10,12 +10,12 @@ import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager
 
 /* ================= 1. KONFIGURASI: ganti dengan milik proyek Firebase Anda ================= */
 const firebaseConfig = {
-  apiKey: "ISI_API_KEY",
-  authDomain: "ISI_PROJECT_ID.firebaseapp.com",
-  projectId: "ISI_PROJECT_ID",
-  storageBucket: "ISI_PROJECT_ID.appspot.com",
-  messagingSenderId: "ISI_SENDER_ID",
-  appId: "ISI_APP_ID"
+  apiKey: "AIzaSyCaUVt3lWyCU8bZwWjLn5A96gABMkhiVZQ",
+  authDomain: "narala-907cb.firebaseapp.com",
+  projectId: "narala-907cb",
+  storageBucket: "narala-907cb.appspot.com",
+  messagingSenderId: "1044785159957",
+  appId: "1:1044785159957:web:cc650c3151a75a3c84131c"
 };
 
 /* Data awal, hanya dipakai saat akun baru pertama kali masuk. */
