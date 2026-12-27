@@ -270,6 +270,34 @@ dialog .row { justify-content: flex-end; margin-top: .3rem; }
 .reveal-ready .ledger.reveal.is-visible > div:nth-child(5) { transition-delay: 160ms; }
 .reveal-ready .ledger.reveal.is-visible > div:nth-child(6) { transition-delay: 200ms; }
 .reveal-ready .ledger.reveal.is-visible > div:nth-child(n+7) { transition-delay: 240ms; }
+/* ===== Penuntun anggaran & saran ===== */
+.guide {
+  margin-top: 1rem;
+  padding: 1rem 1.1rem;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--leaf);
+  background: color-mix(in srgb, var(--sage) 12%, var(--surface));
+  display: grid;
+  gap: .55rem;
+  font-size: .88rem;
+}
+.guide.warn {
+  border-left-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+}
+.guide.info { border-left-color: var(--muted); }
+.guide-head { display: flex; align-items: center; gap: .45rem; font-weight: 700; color: var(--ink); }
+.guide-head svg.lucide { width: 17px; height: 17px; color: var(--leaf); }
+.guide.warn .guide-head svg.lucide { color: var(--warn); }
+.guide.info .guide-head svg.lucide { color: var(--muted); }
+.guide ul { padding-left: 1.15rem; display: grid; gap: .3rem; color: var(--ink); }
+.guide .guide-meta { font-size: .82rem; color: var(--muted); }
+.guide .row { margin-top: .2rem; gap: .5rem; }
+.btn.sm { min-height: 34px; padding: .3rem .75rem; font-size: .8rem; border-radius: 8px; }
+.alert { font-size: .88rem; background: color-mix(in srgb, var(--warn) 8%, var(--surface)); }
+.alert.over-box { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, var(--surface)); }
+.alert.info-box { border-color: var(--line); background: var(--surface); }
 
 /* ===== Responsif ===== */
 @media (max-width: 980px) {
