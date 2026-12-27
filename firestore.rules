@@ -1,0 +1,63 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Hanya pemilik data yang boleh membaca dan menulis. Selain itu ditolak.
+    match /users/{uid} {
+
+      function pemilik() {
+        return request.auth != null && request.auth.uid == uid;
+      }
+      function tanggalValid(t) {
+        return t is string && t.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+      }
+      function uang(n) {
+        return n is int && n >= 0 && n <= 1000000000000;
+      }
+      function teks(s) {
+        return s is string && s.size() <= 200;
+      }
+
+      match /data/{id} {
+        allow read: if pemilik();
+        allow create, update: if pemilik() && id == 'settings';
+        allow delete: if pemilik();
+      }
+      match /categories/{id} {
+        allow read, delete: if pemilik();
+        allow create, update: if pemilik()
+          && teks(request.resource.data.nama)
+          && request.resource.data.harian is bool;
+      }
+      match /periods/{id} {
+        allow read, delete: if pemilik();
+        allow create, update: if pemilik()
+          && tanggalValid(request.resource.data.mulai)
+          && request.resource.data.hari is int
+          && request.resource.data.hari >= 1 && request.resource.data.hari <= 62
+          && uang(request.resource.data.gaji)
+          && uang(request.resource.data.anggaran)
+          && uang(request.resource.data.alokasi)
+          && request.resource.data.saldoAwal is int
+          && request.resource.data.tetap is list;
+      }
+      match /tx/{id} {
+        allow read, delete: if pemilik();
+        allow create, update: if pemilik()
+          && tanggalValid(request.resource.data.tanggal)
+          && uang(request.resource.data.nominal)
+          && request.resource.data.tipe in ['keluar', 'masuk']
+          && teks(request.resource.data.keterangan)
+          && teks(request.resource.data.kategori);
+      }
+      match /df/{id} {
+        allow read, delete: if pemilik();
+        allow create, update: if pemilik()
+          && tanggalValid(request.resource.data.tanggal)
+          && uang(request.resource.data.nominal)
+          && request.resource.data.tipe in ['setor', 'tarik']
+          && teks(request.resource.data.keterangan);
+      }
+    }
+  }
+}

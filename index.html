@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="id" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#12372A">
+  <title>NARALA — Keuangan Pribadi</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='11' fill='%2312372A'/%3E%3Cpath d='M10 30V10h6l8 11V10h6v20h-6l-8-11v11z' fill='%23F6F3E9'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+</head>
+<body>
+  <!-- Simbol NARALA: huruf N dari dua pilar (pemasukan, pengeluaran) dan satu penghubung (saldo) -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="logo" viewBox="0 0 40 40">
+      <rect width="40" height="40" rx="11" fill="#12372A"/>
+      <path d="M10 30V10h6v20zM24 10h6v20h-6z" fill="#F6F3E9"/>
+      <path d="M16 10l8 11v9l-8-11z" fill="#A8BFA0"/>
+    </symbol>
+  </svg>
+
+  <!-- Layar awal: memuat / login -->
+  <div id="gate" class="gate">
+    <div class="gate-box">
+      <svg class="gate-logo"><use href="#logo"/></svg>
+      <h1>NARALA</h1>
+      <p>Tahu persis berapa yang aman dipakai hari ini.</p>
+      <p id="gate-msg" class="gate-msg">Memuat aplikasi…</p>
+      <button id="btn-login" class="btn primary" hidden><i data-lucide="log-in"></i>Masuk dengan Google</button>
+    </div>
+  </div>
+
+  <div id="app" class="app" hidden>
+    <aside class="sidebar">
+      <a class="brand" href="#dashboard"><svg><use href="#logo"/></svg><span>NARALA</span></a>
+      <nav id="side-nav"></nav>
+      <div class="side-user">
+        <span id="user-name"></span>
+        <button class="icon-btn" data-action="logout" title="Keluar" aria-label="Keluar"><i data-lucide="log-out"></i></button>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">Dashboard</h1>
+          <p id="page-sub"></p>
+        </div>
+        <div class="top-actions">
+          <span id="sync" class="sync" role="status"></span>
+          <button class="icon-btn" data-action="theme" aria-label="Ganti tema"><i data-lucide="sun-moon"></i></button>
+          <button class="btn primary add-desktop" data-action="add-tx"><i data-lucide="plus"></i>Catat transaksi</button>
+        </div>
+      </header>
+
+      <main id="content">
+        <!-- DASHBOARD -->
+        <section class="page" id="page-dashboard">
+          <div id="dash-alert"></div>
+          <div class="hero" id="hero"></div>
+          <dl class="ledger" id="ledger"></dl>
+          <div class="grid-2">
+            <article class="panel"><h2>Alokasi pendapatan</h2><div class="chart"><canvas id="c-alokasi"></canvas></div></article>
+            <article class="panel"><h2>Pengeluaran harian</h2><div class="chart"><canvas id="c-harian"></canvas></div></article>
+            <article class="panel"><h2>Pemasukan dan pengeluaran</h2><div class="chart"><canvas id="c-banding"></canvas></div></article>
+            <article class="panel"><h2>Pertumbuhan dana darurat</h2><div class="chart"><canvas id="c-darurat"></canvas></div></article>
+          </div>
+          <article class="panel">
+            <div class="panel-head"><h2>Transaksi terakhir</h2><a href="#transaksi">Lihat semua</a></div>
+            <ul class="list" id="recent"></ul>
+          </article>
+        </section>
+
+        <!-- TRANSAKSI -->
+        <section class="page" id="page-transaksi">
+          <form class="filters" id="filters" onsubmit="return false">
+            <label class="grow">Cari<input type="search" name="q" placeholder="Keterangan, kategori, atau nominal"></label>
+            <label>Dari<input type="date" name="dari"></label>
+            <label>Sampai<input type="date" name="sampai"></label>
+            <label>Kategori<select name="kategori"></select></label>
+            <button type="reset" class="btn">Hapus filter</button>
+          </form>
+          <article class="panel">
+            <p class="muted" id="tx-summary"></p>
+            <ul class="list" id="tx-list"></ul>
+          </article>
+        </section>
+
+        <!-- ANGGARAN -->
+        <section class="page" id="page-anggaran">
+          <article class="panel">
+            <h2>Periode berjalan</h2>
+            <form id="budget-form" class="form-grid">
+              <label>Tanggal mulai (gajian)<input type="date" name="mulai" required></label>
+              <label>Jumlah hari<input type="number" name="hari" min="1" max="62" required></label>
+              <label>Gaji bulanan<input name="gaji" data-money required></label>
+              <label>Anggaran harian (makan dan kebutuhan)<input name="anggaran" data-money required></label>
+              <label>Alokasi dana darurat<input name="alokasi" data-money required></label>
+              <label>Saldo bawaan periode lalu<input name="saldoAwal" data-money></label>
+              <button class="btn primary">Simpan anggaran</button>
+            </form>
+            <p id="unallocated" class="note"></p>
+          </article>
+          <article class="panel">
+            <div class="panel-head"><h2>Pengeluaran tetap</h2><button class="btn" data-action="add-fixed"><i data-lucide="plus"></i>Tambah</button></div>
+            <p class="muted">Tandai sudah dibayar agar mengurangi saldo.</p>
+            <ul class="list" id="fixed-list"></ul>
+          </article>
+        </section>
+
+        <!-- DANA DARURAT -->
+        <section class="page" id="page-darurat">
+          <article class="panel df-head" id="df-head"></article>
+          <div class="row">
+            <button class="btn primary" data-action="df-setor"><i data-lucide="arrow-down-to-line"></i>Setor</button>
+            <button class="btn" data-action="df-tarik"><i data-lucide="arrow-up-from-line"></i>Tarik</button>
+            <button class="btn" data-action="df-target"><i data-lucide="target"></i>Ubah target</button>
+          </div>
+          <article class="panel"><h2>Grafik pertumbuhan</h2><div class="chart"><canvas id="c-darurat2"></canvas></div></article>
+          <article class="panel"><h2>Riwayat</h2><ul class="list" id="df-list"></ul></article>
+        </section>
+
+        <!-- RIWAYAT -->
+        <section class="page" id="page-riwayat">
+          <div class="row"><button class="btn primary" data-action="new-period"><i data-lucide="calendar-plus"></i>Mulai periode baru</button></div>
+          <article class="panel"><h2>Perbandingan antarperiode</h2><div class="chart"><canvas id="c-riwayat"></canvas></div></article>
+          <div id="history-list"></div>
+        </section>
+
+        <!-- LAPORAN -->
+        <section class="page" id="page-laporan">
+          <div class="filters no-print">
+            <label class="grow">Periode<select id="report-period"></select></label>
+            <button class="btn primary" data-action="print"><i data-lucide="printer"></i>Cetak / Simpan PDF</button>
+            <button class="btn" data-action="csv"><i data-lucide="file-down"></i>CSV periode</button>
+            <button class="btn" data-action="csv-all"><i data-lucide="table"></i>CSV rekap bulanan</button>
+          </div>
+          <div id="report" class="report"></div>
+        </section>
+
+        <!-- PENGATURAN -->
+        <section class="page" id="page-pengaturan">
+          <article class="panel">
+            <div class="panel-head"><h2>Kategori</h2><button class="btn" data-action="add-cat"><i data-lucide="plus"></i>Tambah</button></div>
+            <ul class="list" id="cat-list"></ul>
+          </article>
+          <article class="panel">
+            <h2>Backup Google Spreadsheet</h2>
+            <form id="backup-form" class="form-grid">
+              <label class="wide">URL Web App Apps Script<input type="url" name="url" placeholder="https://script.google.com/macros/s/…/exec"></label>
+              <button class="btn">Simpan URL</button>
+            </form>
+            <p id="backup-status" class="note" role="status"></p>
+            <div class="row">
+              <button class="btn primary" data-action="backup"><i data-lucide="cloud-upload"></i>Backup sekarang</button>
+              <button class="btn" data-action="restore"><i data-lucide="cloud-download"></i>Restore dari backup</button>
+            </div>
+          </article>
+          <article class="panel">
+            <h2>Preferensi dan akun</h2>
+            <form id="pref-form" class="form-grid">
+              <label>Tanggal gajian tiap bulan<input type="number" name="tglGajian" min="1" max="31" required></label>
+              <button class="btn">Simpan</button>
+            </form>
+            <p class="muted" id="account"></p>
+            <div class="row">
+              <button class="btn" data-action="theme"><i data-lucide="sun-moon"></i>Mode terang / gelap</button>
+              <button class="btn danger" data-action="logout"><i data-lucide="log-out"></i>Keluar</button>
+            </div>
+          </article>
+        </section>
+      </main>
+    </div>
+
+    <nav class="bottom-nav" id="bottom-nav"></nav>
+  </div>
+
+  <dialog id="modal"></dialog>
+  <dialog id="more"></dialog>
+  <div id="toasts" aria-live="polite"></div>
+  <div id="loading" class="loading" hidden><span></span></div>
+
+  <script type="module" src="script.js"></script>
+  <script>
+    // Jika modul gagal dimuat (offline pada kunjungan pertama), beri tahu pengguna.
+    setTimeout(function () {
+      if (!window.naralaReady) document.getElementById('gate-msg').textContent =
+        'Aplikasi gagal dimuat. Periksa koneksi internet, lalu muat ulang halaman. Jalankan lewat server web, bukan file://';
+    }, 12000);
+  </script>
+</body>
+</html>
