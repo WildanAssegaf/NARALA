@@ -1,5 +1,5 @@
-/* NARALA v2 — Keuangan Keluarga (Gaji + TPG, Siklus Jan–Des, Tabungan & Dana Darurat).
-   Urutan: konfigurasi, util, state, perhitungan, database, tampilan, form, backup, ekspor, event. */
+/* NARALA v2.1 — Auto-Plot Prioritas 1-Klik (Gaji + TPG, Siklus Jan–Des, Tabungan & Dana Darurat).
+   Urutan: konfigurasi, util, state, perhitungan & auto-plot, database, tampilan, form, backup, ekspor, event. */
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged }
@@ -25,12 +25,12 @@ const AWAL = {
   alokasiTabungan: 1200000,
   alokasiDarurat: 1000000,
   targetTabungan: 12000000,
-  targetDarurat: 28800000, // 6 x (1.800.000 tetap + 3.000.000 harian)
+  targetDarurat: 28800000,
   tetap: [
     ["cicilan", "Cicilan rumah", 1100000],
+    ["listrik", "Listrik", 500000],
     ["wifi", "WiFi", 150000],
-    ["sampah-air", "Air dan sampah", 50000],
-    ["listrik", "Listrik", 500000]
+    ["sampah-air", "Air dan sampah", 50000]
   ],
   kategori: [
     ["makan", "Makan", "utensils"],
@@ -92,7 +92,6 @@ const bulanBerikut = k => {
   return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
 };
 
-/* Jumlah hari siklus dari tanggal mulai aktual sampai H-1 perkiraan gajian bulan berikutnya. */
 const gajianDi = (y, mIdx, n) => new Date(y, mIdx, Math.min(n, new Date(y, mIdx + 1, 0).getDate()));
 function hariSiklus(mulai, bulanKey, tglGajian = 1) {
   if (bulanKey && /^\d{4}-\d{2}$/.test(bulanKey)) {
@@ -136,7 +135,9 @@ const gajiDef = () => data.settings.gajiDefault !== undefined ? Number(data.sett
 const tpgDef = () => data.settings.tpgDefault !== undefined ? Number(data.settings.tpgDefault) : AWAL.tpg;
 const tglGajianDef = () => Math.max(1, Math.min(31, Number(data.settings.tglGajian) || 1));
 
-/* Normalisasi agar data periode lama & baru keduanya berjalan mulus. */
+const isAutoDf = d => String(d?.id || "").startsWith("auto-tab-") || String(d?.id || "").startsWith("auto-dar-");
+const isManualGoalDf = d => !isAutoDf(d) && !String(d?.id || "").startsWith("bebas-");
+
 function normPeriode(raw) {
   const bulan = raw.bulan && /^\d{4}-\d{2}$/.test(raw.bulan) ? raw.bulan : raw.mulai.slice(0, 7);
   const tahun = Number(raw.tahun) || Number(bulan.slice(0, 4));
@@ -148,9 +149,7 @@ function normPeriode(raw) {
   const tpgNominal = legacy ? 0 : bulatPos(raw.tpgNominal);
   const tpgTgl = raw.tpgTgl || (tpgMasuk ? raw.mulai : "");
   return {
-    ...raw,
-    bulan,
-    tahun,
+    ...raw, bulan, tahun,
     gajiRencana: raw.gajiRencana !== undefined ? bulatPos(raw.gajiRencana) : (legacy && raw.gaji > 0 ? bulatPos(raw.gaji) : gajiDef()),
     tpgRencana: raw.tpgRencana !== undefined ? bulatPos(raw.tpgRencana) : tpgDef(),
     gajiMasuk, gajiNominal, gajiTgl,
@@ -164,7 +163,7 @@ function normPeriode(raw) {
   };
 }
 
-/* ================= 4. PERHITUNGAN KEUANGAN ================= */
+/* ================= 4. PERHITUNGAN & AUTO-PLOT ================= */
 const periodeUrut = () => data.periods.map(normPeriode).sort((a, b) => a.mulai.localeCompare(b.mulai));
 const periodeAktif = () => periodeUrut().at(-1);
 const kategori = id => data.categories.find(c => c.id === id) || { nama: "Tanpa kategori", ikon: "shapes", harian: true };
@@ -176,6 +175,74 @@ function saldoKantong(kantong, sampai = "9999-12-31", list = data.df) {
 }
 const kantongValid = (kantong, list) =>
   list.filter(d => kantongOf(d) === kantong).every(d => saldoKantong(kantong, d.tanggal, list) >= 0);
+
+/* Mesin waterfall auto-plot: Tagihan Utama -> Harian -> Tabungan Keluarga & Anak -> Dana Darurat Keluarga -> Kelebihan. */
+function hitungPlot(raw, batasAkhir = "9999-12-31", listDf = data.df) {
+  const p = normPeriode(raw);
+  const gajiMasukHitung = p.gajiMasuk && (batasAkhir === "9999-12-31" || !p.gajiTgl || p.gajiTgl <= batasAkhir) ? p.gajiNominal : 0;
+  const tpgMasukHitung = p.tpgMasuk && (batasAkhir === "9999-12-31" || !p.tpgTgl || p.tpgTgl <= batasAkhir) ? p.tpgNominal : 0;
+  const totalDanaPlot = gajiMasukHitung + tpgMasukHitung;
+  let sisa = totalDanaPlot;
+
+  const posTetap = p.tetap.map(item => {
+    const target = bulatPos(item.nominal);
+    const terplot = Math.min(sisa, target);
+    sisa -= terplot;
+    return {
+      id: item.id, nama: item.nama, target, terplot,
+      dibayar: !!item.dibayar, penuh: target === 0 || terplot >= target
+    };
+  });
+  const targetTetap = jumlah(posTetap, x => x.target);
+  const plotTetap = jumlah(posTetap, x => x.terplot);
+  const tagihanTerkunci = jumlah(posTetap.filter(x => !x.dibayar), x => x.terplot);
+
+  const targetHarian = p.anggaran;
+  const plotHarian = Math.min(sisa, targetHarian);
+  sisa -= plotHarian;
+
+  const targetTabungan = p.alokasiTabungan;
+  const plotTabungan = Math.min(sisa, targetTabungan);
+  sisa -= plotTabungan;
+
+  const targetDarurat = p.alokasi;
+  const plotDarurat = Math.min(sisa, targetDarurat);
+  sisa -= plotDarurat;
+
+  const plotBebas = Math.max(0, sisa);
+
+  /* Kurangi dengan setoran manual biasa (bukan auto / sweep bebas) di siklus yang sama agar tidak dobel setor. */
+  const dfDalam = listDf.filter(d => d.tanggal >= p.mulai && d.tanggal <= batasAkhir);
+  const manualSetorTab = jumlah(dfDalam.filter(d => isManualGoalDf(d) && kantongOf(d) === "tabungan" && d.tipe === "setor"));
+  const manualSetorDar = jumlah(dfDalam.filter(d => isManualGoalDf(d) && kantongOf(d) === "darurat" && d.tipe === "setor"));
+  const autoTabNominal = Math.max(0, plotTabungan - manualSetorTab);
+  const autoDarNominal = Math.max(0, plotDarurat - manualSetorDar);
+
+  const autoTabId = "auto-tab-" + p.id;
+  const autoDarId = "auto-dar-" + p.id;
+  const dfTabRec = listDf.find(d => d.id === autoTabId);
+  const dfDarRec = listDf.find(d => d.id === autoDarId);
+  const butuhSinkron = (bulatPos(dfTabRec?.nominal) !== autoTabNominal) || (bulatPos(dfDarRec?.nominal) !== autoDarNominal);
+
+  return {
+    gajiMasukHitung, tpgMasukHitung, totalDanaPlot,
+    posTetap, targetTetap, plotTetap, tagihanTerkunci,
+    targetHarian, plotHarian,
+    targetTabungan, plotTabungan, manualSetorTab, autoTabNominal,
+    targetDarurat, plotDarurat, manualSetorDar, autoDarNominal,
+    plotBebas, autoTabId, autoDarId, butuhSinkron
+  };
+}
+
+function tanggalAutoPlot(p, akhirBatas) {
+  const kandidat = [];
+  if (p.gajiMasuk && p.gajiTgl) kandidat.push(p.gajiTgl);
+  if (p.tpgMasuk && p.tpgTgl) kandidat.push(p.tpgTgl);
+  let t = kandidat.length ? kandidat.sort().at(-1) : p.mulai;
+  if (t < p.mulai) t = p.mulai;
+  if (akhirBatas && akhirBatas !== "9999-12-31" && t > akhirBatas) t = akhirBatas;
+  return t;
+}
 
 function hitung(raw, batasAkhir) {
   const p = normPeriode(raw);
@@ -193,10 +260,8 @@ function hitung(raw, batasAkhir) {
   const harian = keluar.filter(t => kategori(t.kategori).harian !== false);
   const tetap = p.tetap;
 
-  const gajiMasukHitung = p.gajiMasuk && (!batasAkhir || !p.gajiTgl || p.gajiTgl <= batasAkhir) ? p.gajiNominal : 0;
-  const tpgMasukHitung = p.tpgMasuk && (!batasAkhir || !p.tpgTgl || p.tpgTgl <= batasAkhir) ? p.tpgNominal : 0;
-  const pemasukan = gajiMasukHitung + tpgMasukHitung + jumlah(masukLain);
-
+  const plot = hitungPlot(p, akhir, data.df);
+  const pemasukan = plot.gajiMasukHitung + plot.tpgMasukHitung + jumlah(masukLain);
   const tetapDibayar = jumlah(tetap.filter(f => f.dibayar));
   const belumDibayar = jumlah(tetap.filter(f => !f.dibayar));
   const variabel = jumlah(keluar);
@@ -209,11 +274,23 @@ function hitung(raw, batasAkhir) {
   const setor = setorDarurat + setorTabungan;
   const tarik = tarikDarurat + tarikTabungan;
 
-  /* Saldo kas nyata: hanya naik saat Gaji/TPG benar-benar masuk, turun saat tagihan dibayar / setor tabungan atau darurat. */
+  /* Saldo kas nyata di rekening/dompet */
   const saldo = p.saldoAwal + pemasukan - pengeluaran - setor + tarik;
   const kasBersihHarian = saldo - belumDibayar;
 
-  const anggaran = p.anggaran + jumlah(masukLain.filter(t => t.keAnggaran));
+  /* Anggaran harian aktif otomatis diambil dari plotHarian hasil Gaji/TPG yang SUDAH masuk */
+  const masukKeAnggaran = jumlah(masukLain.filter(t => t.keAnggaran));
+  const sudahAdaMasuk = p.gajiMasuk || p.tpgMasuk;
+  let sumberHarian = "kosong";
+  let anggaran = masukKeAnggaran;
+  if (sudahAdaMasuk) {
+    sumberHarian = "terplot";
+    anggaran = plot.plotHarian + masukKeAnggaran;
+  } else if (p.saldoAwal > 0) {
+    sumberHarian = "bawaan";
+    anggaran = Math.max(0, p.saldoAwal - belumDibayar + masukKeAnggaran);
+  }
+
   const terpakai = jumlah(harian);
   const sisaAnggaran = anggaran - terpakai;
   const persen = anggaran > 0 ? terpakai / anggaran * 100 : (terpakai > 0 ? 100 : 0);
@@ -226,17 +303,21 @@ function hitung(raw, batasAkhir) {
   const pembagiHari = Math.max(1, sisaHari);
   const batas = Math.max(0, Math.floor((sisaAnggaran + hariIniKeluar) / pembagiHari));
   const besok = Math.max(0, Math.floor(sisaAnggaran / Math.max(1, sisaHari - 1)));
-  const batasKasAman = Math.max(0, Math.floor((kasBersihHarian + hariIniKeluar) / pembagiHari));
+
+  /* Proyeksi batas harian bila Gaji + TPG keduanya sudah masuk penuh */
+  const anggaranPenuh = p.anggaran + masukKeAnggaran;
+  const batasPenuh = Math.max(0, Math.floor((anggaranPenuh - terpakai + hariIniKeluar) / pembagiHari));
 
   const targetPemasukan = p.saldoAwal + p.gajiRencana + p.tpgRencana + jumlah(masukLain);
   const totalPosRencana = jumlah(tetap) + p.anggaran + p.alokasiTabungan + p.alokasi;
 
   return {
-    p, berikut, tx, df, masukLain, keluar, tetap, harian, akhirRencana, hariPeriode, sisaHari, lewatEstimasi,
-    gajiMasukHitung, tpgMasukHitung, pemasukan, tetapDibayar, belumDibayar, variabel, pengeluaran,
+    p, plot, berikut, tx, df, masukLain, keluar, tetap, harian, akhirRencana, hariPeriode, sisaHari, lewatEstimasi,
+    gajiMasukHitung: plot.gajiMasukHitung, tpgMasukHitung: plot.tpgMasukHitung, pemasukan,
+    tetapDibayar, belumDibayar, variabel, pengeluaran,
     setorDarurat, tarikDarurat, setorTabungan, tarikTabungan, setor, tarik, saldo, kasBersihHarian,
-    anggaran, terpakai, sisaAnggaran, persen, hariIniKeluar, batas, besok, batasKasAman,
-    targetPemasukan, totalPosRencana
+    sumberHarian, anggaran, anggaranPenuh, terpakai, sisaAnggaran, persen,
+    hariIniKeluar, batas, besok, batasPenuh, targetPemasukan, totalPosRencana
   };
 }
 
@@ -272,14 +353,12 @@ function hapus(koleksi, id) {
 const tanpaId = ({ id, ...isi }) => isi;
 const simpanSettings = patch => simpan("data", "settings", { ...data.settings, ...patch });
 
-/* Jamin seluruh field memenuhi firestore.rules yang sudah terpasang. */
-function simpanPeriode(raw) {
+function buatPayloadPeriode(raw) {
   const p = normPeriode(raw);
-  const gaji = p.gajiMasuk ? p.gajiNominal : 0;
-  const payload = {
+  return {
     mulai: p.mulai,
     hari: Math.max(1, Math.min(62, Math.round(p.hari))),
-    gaji: bulatPos(gaji),
+    gaji: bulatPos(p.gajiMasuk ? p.gajiNominal : 0),
     anggaran: bulatPos(p.anggaran),
     alokasi: bulatPos(p.alokasi),
     saldoAwal: Math.round(Number(p.saldoAwal) || 0),
@@ -301,7 +380,62 @@ function simpanPeriode(raw) {
     tpgNominal: bulatPos(p.tpgNominal),
     alokasiTabungan: bulatPos(p.alokasiTabungan)
   };
-  simpan("periods", p.id, payload);
+}
+
+const simpanPeriode = raw => simpan("periods", normPeriode(raw).id, buatPayloadPeriode(raw));
+
+/* Simpan periode sekaligus auto-plot ke Tabungan & Dana Darurat dalam 1 writeBatch atomik */
+function simpanPeriodeDanPlot(raw) {
+  const p = normPeriode(raw);
+  const urut = periodeUrut();
+  const idx = urut.findIndex(x => x.id === p.id);
+  const berikut = idx >= 0 ? urut[idx + 1] : null;
+  const akhirRencana = berikut ? tambahHari(berikut.mulai, -1) : tambahHari(p.mulai, p.hari - 1);
+  const akhir = berikut ? akhirRencana : "9999-12-31";
+  const plot = hitungPlot(p, akhir, data.df);
+  const tglPlot = tanggalAutoPlot(p, akhir);
+
+  const existingTab = data.df.find(d => d.id === plot.autoTabId);
+  const existingDar = data.df.find(d => d.id === plot.autoDarId);
+
+  const simulasi = data.df.filter(d => d.id !== plot.autoTabId && d.id !== plot.autoDarId);
+  if (plot.autoTabNominal > 0) simulasi.push({ id: plot.autoTabId, kantong: "tabungan", tipe: "setor", tanggal: tglPlot, nominal: plot.autoTabNominal });
+  if (plot.autoDarNominal > 0) simulasi.push({ id: plot.autoDarId, kantong: "darurat", tipe: "setor", tanggal: tglPlot, nominal: plot.autoDarNominal });
+
+  if ((existingTab && plot.autoTabNominal < existingTab.nominal && !kantongValid("tabungan", simulasi))
+    || (existingDar && plot.autoDarNominal < existingDar.nominal && !kantongValid("darurat", simulasi))) {
+    toast("Tidak bisa mengurangi plot otomatis karena sebagian saldo Tabungan/Darurat sudah ditarik.", true);
+    return null;
+  }
+
+  const b = writeBatch(db);
+  b.set(ref("periods", p.id), buatPayloadPeriode(p));
+  if (plot.autoTabNominal > 0) {
+    b.set(ref("df", plot.autoTabId), {
+      kantong: "tabungan",
+      tipe: "setor",
+      tanggal: tglPlot,
+      nominal: bulatPos(plot.autoTabNominal),
+      keterangan: potong(`Plot otomatis ${namaBulan(p.bulan)}`, 200),
+      dibuat: existingTab?.dibuat || Date.now()
+    });
+  } else if (existingTab) {
+    b.delete(ref("df", plot.autoTabId));
+  }
+  if (plot.autoDarNominal > 0) {
+    b.set(ref("df", plot.autoDarId), {
+      kantong: "darurat",
+      tipe: "setor",
+      tanggal: tglPlot,
+      nominal: bulatPos(plot.autoDarNominal),
+      keterangan: potong(`Plot otomatis ${namaBulan(p.bulan)}`, 200),
+      dibuat: existingDar?.dibuat || Date.now()
+    });
+  } else if (existingDar) {
+    b.delete(ref("df", plot.autoDarId));
+  }
+  b.commit().then(() => jadwalkanBackup()).catch(gagal);
+  return plot;
 }
 
 function dengarkan() {
@@ -342,13 +476,9 @@ function isiDataAwal() {
   const mulai = hariIni();
   const bulan = mulai.slice(0, 7);
   b.set(ref("data", "settings"), {
-    tglGajian: 1,
-    gajiDefault: AWAL.gaji,
-    tpgDefault: AWAL.tpg,
-    dfTarget: AWAL.targetDarurat,
-    dfAwal: 0,
-    tabunganTarget: AWAL.targetTabungan,
-    tabunganAwal: 0,
+    tglGajian: 1, gajiDefault: AWAL.gaji, tpgDefault: AWAL.tpg,
+    dfTarget: AWAL.targetDarurat, dfAwal: 0,
+    tabunganTarget: AWAL.targetTabungan, tabunganAwal: 0,
     backupUrl: ""
   }, { merge: true });
   AWAL.kategori.forEach(([id, nama, ikon], i) => b.set(ref("categories", id), { nama, ikon, harian: true, urut: i }));
@@ -470,15 +600,106 @@ function aturReveal() {
   });
 }
 
+/* ---------- Panel Pos Auto-Plot ---------- */
+function renderPlotPanel(s) {
+  const el = $("#plot-panel");
+  if (!el) return;
+  const { p, plot } = s;
+
+  const pct = (a, b) => b > 0 ? Math.min(100, a / b * 100) : (a > 0 ? 100 : 0);
+  const kartuTetap = plot.posTetap.map(item => {
+    const [bCls, bTxt] = item.dibayar ? ["ok", "Lunas ✓"]
+      : item.penuh ? ["ok", "Terplot ✓"]
+      : item.terplot > 0 ? ["warn", `Kurang ${rp(item.target - item.terplot)}`]
+      : ["", p.gajiMasuk || p.tpgMasuk ? "Belum tertutup" : "Menunggu"];
+    return `<div class="plot-card ${item.penuh || item.dibayar ? "is-full" : ""}">
+      <div class="plot-top">
+        <label class="plot-name"><input type="checkbox" data-paid="${esc(item.id)}" ${item.dibayar ? "checked" : ""} aria-label="Tandai lunas ${esc(item.nama)}"><span>${esc(item.nama)}</span></label>
+        <span class="badge ${bCls}">${bTxt}</span>
+      </div>
+      <div class="plot-amt">${rp(item.terplot)} <small>/ ${rp(item.target)}</small></div>
+      <div class="bar"><span class="${item.penuh || item.dibayar ? "" : item.terplot > 0 ? "warn" : ""}" style="width:${pct(item.terplot, item.target)}%"></span></div>
+      <p class="plot-meta">${item.dibayar ? "Sudah dibayar (kas terpotong)." : item.penuh ? "Dana sudah dikunci. Centang jika sudah ditransfer." : "Menunggu dana gaji/TPG masuk."}</p>
+    </div>`;
+  }).join("");
+
+  const bHarian = plot.plotHarian >= plot.targetHarian && plot.targetHarian > 0
+    ? ["ok", "Penuh ✓"]
+    : plot.plotHarian > 0 ? ["warn", `${Math.round(pct(plot.plotHarian, plot.targetHarian))}% terplot`]
+    : ["", s.sumberHarian === "bawaan" ? "Dari bawaan" : "Menunggu"];
+  const kartuHarian = `<div class="plot-card is-daily ${plot.plotHarian >= plot.targetHarian && plot.targetHarian > 0 ? "is-full" : ""}">
+    <div class="plot-top">
+      <span class="plot-name"><i data-lucide="shopping-basket"></i><span>Kebutuhan harian</span></span>
+      <span class="badge ${bHarian[0]}">${bHarian[1]}</span>
+    </div>
+    <div class="plot-amt">${rp(s.sumberHarian === "terplot" ? plot.plotHarian : s.anggaran)} <small>/ ${rp(plot.targetHarian)}</small></div>
+    <div class="bar"><span class="${s.persen > 100 ? "over" : s.persen >= 80 ? "warn" : ""}" style="width:${pct(s.terpakai, s.anggaran)}%"></span></div>
+    <p class="plot-meta">Terpakai ${rp(s.terpakai)} · Sisa <b>${rp(s.sisaAnggaran)}</b> (${rp(s.batas)}/hari untuk ${s.sisaHari} hari).</p>
+  </div>`;
+
+  const statusKantong = (terplot, target, manual, isTab) => {
+    const label = isTab ? "Tabungan Keluarga & Anak" : "Dana Darurat Keluarga";
+    const ikon = isTab ? "piggy-bank" : "shield";
+    const penuh = target > 0 && terplot >= target;
+    const [bCls, bTxt] = penuh ? [isTab ? "blue" : "ok", "Otomatis masuk ✓"]
+      : terplot > 0 ? ["warn", `${Math.round(pct(terplot, target))}% terisi`]
+      : ["", !p.tpgMasuk ? "Menunggu TPG" : "Belum tertutup"];
+    return `<div class="plot-card ${isTab ? "is-tab" : ""} ${penuh ? "is-full" : ""}">
+      <div class="plot-top">
+        <span class="plot-name"><i data-lucide="${ikon}"></i><span>${label}</span></span>
+        <span class="badge ${bCls}">${bTxt}</span>
+      </div>
+      <div class="plot-amt">${rp(terplot)} <small>/ ${rp(target)}</small></div>
+      <div class="bar"><span class="${isTab ? "blue" : ""}" style="width:${pct(terplot, target)}%"></span></div>
+      <p class="plot-meta">${manual > 0 ? `Termasuk setor manual ${rp(manual)}. ` : ""}Saldo total saat ini: <b>${rp(saldoKantong(isTab ? "tabungan" : "darurat"))}</b>.</p>
+    </div>`;
+  };
+
+  const kartuBebas = plot.plotBebas > 0 ? `<div class="plot-card is-surplus">
+    <div class="plot-top">
+      <span class="plot-name"><i data-lucide="sparkles"></i><span>Kelebihan dana</span></span>
+      <span class="badge ok">Bebas</span>
+    </div>
+    <div class="plot-amt">${rp(plot.plotBebas)}</div>
+    <p class="plot-meta">Seluruh pos bulan ini sudah penuh! Simpan kelebihan ini dengan 1 klik:</p>
+    <div class="row" style="margin-top:.2rem;gap:.4rem">
+      <button type="button" class="btn sm" data-action="sweep-tab" data-id="${plot.plotBebas}">Ke Tabungan</button>
+      <button type="button" class="btn sm" data-action="sweep-dar" data-id="${plot.plotBebas}">Ke Darurat</button>
+    </div>
+  </div>` : "";
+
+  const syncBar = plot.butuhSinkron
+    ? `<div class="plot-sync-bar"><span>Ada selisih antara plot otomatis dan catatan Tabungan/Darurat (misalnya setelah pembaruan versi).</span>
+        <button type="button" class="btn sm primary" data-action="sync-plot">Sinkronkan plot otomatis</button></div>` : "";
+
+  el.innerHTML = `
+    <div class="panel-head">
+      <h2>Pos Terplot Otomatis — ${namaBulan(p.bulan)}</h2>
+      <a href="#anggaran">Ubah nominal pos</a>
+    </div>
+    <p class="muted">Dana masuk otomatis dialokasikan berurutan: Tagihan utama → Harian → Tabungan → Dana Darurat.</p>
+    ${syncBar}
+    <div class="plot-grid">
+      ${kartuTetap}
+      ${kartuHarian}
+      ${statusKantong(plot.plotTabungan, plot.targetTabungan, plot.manualSetorTab, true)}
+      ${statusKantong(plot.plotDarurat, plot.targetDarurat, plot.manualSetorDar, false)}
+      ${kartuBebas}
+    </div>`;
+}
+
 /* ---------- Dashboard ---------- */
 function renderDashboard(s) {
-  const p = s.p;
+  const { p, plot } = s;
   const sisaHariIni = s.batas - s.hariIniKeluar;
-  const [cls, teks, ikon] = status(s.hariIniKeluar, s.batas);
+  const [cls, teks, ikon] = s.sumberHarian === "kosong"
+    ? ["info", "Tekan Gaji Masuk di bawah", "hand-coins"]
+    : status(s.hariIniKeluar, s.batas);
+
   const [saldoCls, saldoIkon, saldoTeks] = s.saldo < 0
-    ? ["over", "octagon-alert", s.belumDibayar > 0 ? `Saldo minus · tagihan belum dibayar ${rp(s.belumDibayar)}` : "Saldo minus"]
+    ? ["over", "octagon-alert", s.belumDibayar > 0 ? `Saldo minus · tagihan belum lunas ${rp(s.belumDibayar)}` : "Saldo minus"]
     : s.belumDibayar > 0
-      ? ["warn", "clock", `Belum dipotong tagihan ${rp(s.belumDibayar)}`]
+      ? ["warn", "lock", `${rp(plot.tagihanTerkunci)} dikunci untuk tagihan belum lunas`]
       : s.tetap.length
         ? ["ok", "circle-check", "Semua tagihan utama lunas"]
         : ["info", "wallet", "Kas tersedia siklus ini"];
@@ -488,30 +709,25 @@ function renderDashboard(s) {
   if (s.lewatEstimasi) {
     alertHtml = `<div class="alert"><span>Tanggal hari ini sudah melewati estimasi akhir siklus (${tgl(s.akhirRencana)}). Jika gaji bulan berikutnya terlambat, perpanjang estimasi agar batas harian ikut menyesuaikan.</span>
       <div class="alert-acts"><button class="btn sm" data-action="extend-days">+5 hari</button><button class="btn sm primary" data-action="new-period">Gaji baru masuk</button></div></div>`;
-  } else if (s.hariIniKeluar > s.batas) {
+  } else if (s.sumberHarian !== "kosong" && s.hariIniKeluar > s.batas) {
     const lebih = s.hariIniKeluar - s.batas;
-    const besokTxt = s.sisaHari > 1 ? `Batas besok menyesuaikan ke ${rp(s.besok)}/hari.` : "Ini hari terakhir siklus.";
-    alertHtml = `<div class="alert over-box"><span>Hari ini lewat batas <b>${rp(lebih)}</b>. ${besokTxt} Tetap tenang—dahulukan kebutuhan penting saja.</span><a class="btn sm" href="#transaksi">Cek transaksi</a></div>`;
-  } else if (s.belumDibayar > 0 && s.kasBersihHarian < 0) {
-    alertHtml = `<div class="alert over-box"><span>Kas masuk saat ini (<b>${rp(s.saldo)}</b>) belum cukup menutup tagihan utama (<b>${rp(s.belumDibayar)}</b>). Tekan <b>Gaji</b> atau <b>TPG</b> bila dana sudah cair.</span><a class="btn sm" href="#anggaran">Cek tagihan</a></div>`;
+    alertHtml = `<div class="alert over-box"><span>Hari ini lewat batas <b>${rp(lebih)}</b>. ${s.sisaHari > 1 ? `Batas besok menyesuaikan ke ${rp(s.besok)}/hari.` : "Ini hari terakhir siklus."} Dahulukan kebutuhan penting saja.</span><a class="btn sm" href="#transaksi">Cek transaksi</a></div>`;
   } else if (defisitRencana > 0) {
-    alertHtml = `<div class="alert"><span>Rencana siklus melebihi target dana <b>${rp(defisitRencana)}</b>. Data tetap tersimpan bebas—lihat opsi penyesuaian di Anggaran.</span><a class="btn sm" href="#anggaran">Lihat saran</a></div>`;
-  } else if (s.hariIniKeluar > 0 && s.hariIniKeluar >= s.batas * 0.8) {
+    alertHtml = `<div class="alert"><span>Rencana pos melebihi target Gaji + TPG sebesar <b>${rp(defisitRencana)}</b>. Data tetap tersimpan bebas—lihat saran di halaman Anggaran.</span><a class="btn sm" href="#anggaran">Lihat saran</a></div>`;
+  } else if (s.sumberHarian !== "kosong" && s.hariIniKeluar > 0 && s.hariIniKeluar >= s.batas * 0.8) {
     alertHtml = `<div class="alert"><span>Mendekati batas harian (sisa <b>${rp(s.batas - s.hariIniKeluar)}</b> hari ini). Perkiraan batas besok: <b>${rp(s.sisaHari > 1 ? s.besok : 0)}</b>/hari.</span></div>`;
-  } else if (!p.gajiMasuk && !p.tpgMasuk) {
-    alertHtml = `<div class="alert info-box"><span>Belum ada pemasukan tercatat pada siklus <b>${namaBulan(p.bulan)}</b>. Tekan tombol <b>Gaji</b> atau <b>TPG</b> di bawah saat dana masuk rekening.</span></div>`;
-  } else if (s.belumDibayar > 0) {
-    alertHtml = `<div class="alert info-box"><span>Tagihan utama belum dibayar: <b>${rp(s.belumDibayar)}</b>. Kas bersih setelah tagihan: <b>${rp(s.kasBersihHarian)}</b>.</span><a class="btn sm" href="#anggaran">Tandai bayar</a></div>`;
   }
   $("#dash-alert").innerHTML = alertHtml;
 
-  const cashTip = (!p.gajiMasuk || !p.tpgMasuk)
-    ? `<p class="hero-cash-tip"><i data-lucide="shield-alert"></i><span>${!p.tpgMasuk && p.gajiMasuk
-        ? `TPG belum masuk — batas aman dari kas nyata saat ini (setelah tagihan tetap): <b>${rp(s.batasKasAman)}/hari</b>.`
-        : !p.gajiMasuk && p.tpgMasuk
-          ? `Gaji belum masuk — batas aman dari kas nyata saat ini (setelah tagihan tetap): <b>${rp(s.batasKasAman)}/hari</b>.`
-          : `Batas aman kas nyata baru dihitung penuh setelah Gaji atau TPG ditekan masuk.`}</span></p>`
-    : "";
+  const subInfoHarian = s.sumberHarian === "kosong"
+    ? `<p class="hero-cash-tip"><i data-lucide="sparkles"></i><span>Klik <b>Gaji</b> (atau <b>TPG</b>) saat dana masuk: uang otomatis terplot ke semua pos. Estimasi penuh: <b>${rp(s.batasPenuh)}/hari</b>.</span></p>`
+    : s.sumberHarian === "bawaan"
+      ? `<p class="hero-cash-tip"><i data-lucide="clock"></i><span>Batas sementara diambil dari <b>saldo bawaan</b> (${rp(p.saldoAwal)}) setelah dikurangi tagihan. Begitu Gaji masuk, batas langsung dihitung ulang.</span></p>`
+      : (!p.tpgMasuk && plot.plotHarian < plot.targetHarian)
+        ? `<p class="hero-cash-tip"><i data-lucide="info"></i><span>Batas ini murni dari dana <b>Gaji yang sudah terplot</b> (${rp(plot.plotHarian)}). Jika TPG cair, jatah otomatis naik menjadi ±<b>${rp(s.batasPenuh)}/hari</b>.</span></p>`
+        : (!p.gajiMasuk && p.tpgMasuk)
+          ? `<p class="hero-cash-tip"><i data-lucide="info"></i><span>Batas ini murni dari dana <b>TPG yang sudah terplot</b> (${rp(plot.plotHarian)}). Jika Gaji cair, jatah otomatis naik menjadi ±<b>${rp(s.batasPenuh)}/hari</b>.</span></p>`
+          : "";
 
   const hari = perHari(s), now = hariIni();
   const max = Math.max(1, ...hari.map(h => h.pakai));
@@ -519,12 +735,12 @@ function renderDashboard(s) {
     <span class="hero-badge"><i data-lucide="calendar-clock"></i>${namaBulan(p.bulan)} · Sisa ${s.sisaHari} hari sampai ${tgl(s.akhirRencana, { day: "numeric", month: "short" })}</span>
     <div class="hero-main">
       <div class="hero-stat">
-        <p class="label">${sisaHariIni >= 0 ? "Boleh dipakai hari ini" : "Lewat dari batas hari ini"}</p>
-        <p class="big">${rp(Math.abs(sisaHariIni))}</p>
+        <p class="label">${s.sumberHarian === "kosong" ? "Boleh dipakai hari ini" : sisaHariIni >= 0 ? "Boleh dipakai hari ini" : "Lewat dari batas hari ini"}</p>
+        <p class="big">${rp(s.sumberHarian === "kosong" ? 0 : Math.abs(sisaHariIni))}</p>
         <p class="state ${cls}"><i data-lucide="${ikon}"></i>${teks}</p>
       </div>
       <div class="hero-stat">
-        <p class="label">Sisa saldo</p>
+        <p class="label">Sisa saldo kas rekening</p>
         <p class="big ${s.saldo < 0 ? "over" : ""}">${rp(s.saldo)}</p>
         <p class="state ${saldoCls}"><i data-lucide="${saldoIkon}"></i>${saldoTeks}</p>
       </div>
@@ -536,22 +752,22 @@ function renderDashboard(s) {
         <span class="inc-body">
           <strong>Gaji</strong>
           <span class="inc-amt">${rp(p.gajiMasuk ? p.gajiNominal : p.gajiRencana)}</span>
-          <small>${p.gajiMasuk ? `Masuk ${tgl(p.gajiTgl)} · Klik edit / bulan baru` : "Belum masuk · Tekan saat cair"}</small>
+          <small>${p.gajiMasuk ? `Terplot ${tgl(p.gajiTgl)} · Edit / bulan baru` : "Klik untuk langsung plot ke pos"}</small>
         </span>
-        <span class="inc-tag">${p.gajiMasuk ? "Cair ✓" : "Terima"}</span>
+        <span class="inc-tag">${p.gajiMasuk ? "Terplot ✓" : "Gaji Masuk"}</span>
       </button>
       <button type="button" class="income-btn ${p.tpgMasuk ? "received" : "pending"}" data-action="tpg-btn">
         <span class="inc-ico"><i data-lucide="${p.tpgMasuk ? "circle-check" : "award"}"></i></span>
         <span class="inc-body">
           <strong>TPG / Sertifikasi</strong>
           <span class="inc-amt">${rp(p.tpgMasuk ? p.tpgNominal : p.tpgRencana)}</span>
-          <small>${p.tpgMasuk ? `Masuk ${tgl(p.tpgTgl)} · Klik untuk edit` : "Belum cair · Tekan saat cair"}</small>
+          <small>${p.tpgMasuk ? `Terplot ${tgl(p.tpgTgl)} · Klik untuk edit` : "Klik saat cair untuk lengkapi pos"}</small>
         </span>
-        <span class="inc-tag">${p.tpgMasuk ? "Cair ✓" : "Terima"}</span>
+        <span class="inc-tag">${p.tpgMasuk ? "Terplot ✓" : "TPG Masuk"}</span>
       </button>
     </div>
 
-    ${cashTip}
+    ${subInfoHarian}
 
     <div class="hero-sub">
       <span>Batas harian <b>${rp(s.batas)}</b></span>
@@ -559,7 +775,7 @@ function renderDashboard(s) {
       <span>Perkiraan besok <b>${rp(s.sisaHari > 1 ? s.besok : 0)}</b></span>
     </div>
     <div class="bar"><span class="${s.persen > 100 ? "over" : s.persen >= 80 ? "warn" : ""}" style="width:${Math.min(100, s.persen)}%"></span></div>
-    <div class="strip-cap"><span>Anggaran harian terpakai ${Math.round(s.persen)}%</span><span>Sisa ${rp(s.sisaAnggaran)} dari ${rp(s.anggaran)}</span></div>
+    <div class="strip-cap"><span>Pos harian terpakai ${Math.round(s.persen)}%</span><span>Sisa ${rp(s.sisaAnggaran)} dari ${rp(s.anggaran)}</span></div>
     <div class="strip" role="img" aria-label="Pengeluaran per hari dalam siklus">${hari.map(h => {
       const c = h.tanggal > now ? "" : status(h.pakai, h.batas)[0];
       const tinggi = h.tanggal > now ? 14 : Math.max(14, h.pakai / max * 100);
@@ -567,10 +783,12 @@ function renderDashboard(s) {
     }).join("")}</div>
     <div class="strip-cap"><span>${tgl(p.mulai)}</span><span>${tgl(hari.at(-1).tanggal)}</span></div>`;
 
+  renderPlotPanel(s);
+
   const items = [
     ["Total masuk siklus", rp(s.pemasukan)],
     ["Total keluar siklus", rp(s.pengeluaran)],
-    ["Sisa anggaran harian", rp(s.sisaAnggaran)],
+    ["Saldo bawaan (cadangan)", rp(p.saldoAwal)],
     ["Tagihan belum dibayar", rp(s.belumDibayar)],
     ["Tabungan Keluarga & Anak", rp(saldoKantong("tabungan"))],
     ["Dana Darurat Keluarga", rp(saldoKantong("darurat"))],
@@ -636,53 +854,46 @@ function nilaiFormAnggaran(s) {
 
 function buatPanduanAnggaran(s, plan) {
   const tetap = jumlah(s.tetap);
-  const masukLain = jumlah(s.masukLain);
-  const totalDana = plan.saldoAwal + plan.gajiRencana + plan.tpgRencana + masukLain;
+  const totalDana = plan.gajiRencana + plan.tpgRencana;
   const totalRencana = tetap + plan.anggaran + plan.alokasiTabungan + plan.alokasi;
   const sisaDana = totalDana - totalRencana;
   const perHari = Math.floor(plan.anggaran / Math.max(1, plan.hari));
   const simpanan = plan.alokasiTabungan + plan.alokasi;
   const pSimpanan = totalDana > 0 ? Math.round(simpanan / totalDana * 100) : 0;
 
-  const ringkas = `Target dana ${rp(totalDana)} (Gaji ${rp(plan.gajiRencana)} + TPG ${rp(plan.tpgRencana)}${plan.saldoAwal ? ` + bawaan ${rp(plan.saldoAwal)}` : ""}${masukLain ? ` + lain ${rp(masukLain)}` : ""}) · Total rencana ${rp(totalRencana)}.`;
+  const ringkas = `Rencana masuk ${rp(totalDana)} (Gaji ${rp(plan.gajiRencana)} + TPG ${rp(plan.tpgRencana)}) · Total pos ${rp(totalRencana)} (tetap ${rp(tetap)}, harian ${rp(plan.anggaran)}, tabungan ${rp(plan.alokasiTabungan)}, darurat ${rp(plan.alokasi)}).`;
   const poin = [], aksi = [];
   let cls = "ok", ikon = "circle-check", judul = "";
 
   if (totalDana <= 0) {
     cls = "info"; ikon = "info"; judul = "Rencana tetap bebas disimpan";
-    poin.push("Target pemasukan masih Rp0. Isi Gaji/TPG rencana agar persentase dan rekomendasi bisa dihitung.");
+    poin.push("Target Gaji & TPG masih Rp0. Isi agar mesin auto-plot bisa membagi pos dengan akurat.");
   } else if (sisaDana < 0) {
     const defisit = -sisaDana;
-    cls = "warn"; ikon = "lightbulb"; judul = `Tetap bisa disimpan — rencana melebihi target dana ${rp(defisit)}`;
-    poin.push(`Tidak ada yang dikunci. Siapkan dana cadangan/pemasukan tambahan ${rp(defisit)} bila ingin menyimpan angka apa adanya.`);
+    cls = "warn"; ikon = "lightbulb"; judul = `Tetap bisa disimpan — total pos melebihi target Gaji + TPG sebesar ${rp(defisit)}`;
+    poin.push("Saat gaji masuk, pos tetap selalu diprioritaskan lebih dulu lalu sisa mengisi harian → tabungan → darurat.");
     if (plan.alokasiTabungan > 0) {
       const baru = Math.max(0, plan.alokasiTabungan - defisit);
-      poin.push(`Opsi 1: Sesuaikan alokasi Tabungan Keluarga & Anak ke ${rp(baru)}.`);
       aksi.push({ label: `Tabungan ${rp(baru)}`, field: "alokasiTabungan", val: baru });
     }
     if (plan.anggaran > 0) {
       const baru = Math.max(0, plan.anggaran - defisit);
-      poin.push(`Opsi 2: Atur anggaran harian menjadi ${rp(baru)} (${rp(Math.floor(baru / Math.max(1, plan.hari)))}/hari).`);
       aksi.push({ label: `Harian ${rp(baru)}`, field: "anggaran", val: baru });
     }
   } else {
-    judul = sisaDana === 0 ? "Rencana pas 100% dengan Gaji + TPG" : `Masih ada ${rp(sisaDana)} belum diarahkan`;
+    judul = sisaDana === 0 ? "Rencana pas 100% dengan Gaji + TPG" : `Masih ada ${rp(sisaDana)} belum diarahkan ke pos`;
     if (sisaDana > 0) {
-      poin.push(`Anda masih memiliki ${rp(sisaDana)} bebas—bisa ditambahkan ke Dana Darurat Keluarga atau Tabungan Keluarga & Anak.`);
-      aksi.push({ label: "Tambahkan ke Tabungan", field: "alokasiTabungan", val: plan.alokasiTabungan + sisaDana });
-      aksi.push({ label: "Tambahkan ke Darurat", field: "alokasi", val: plan.alokasi + sisaDana });
+      aksi.push({ label: "Arahkan ke Tabungan", field: "alokasiTabungan", val: plan.alokasiTabungan + sisaDana });
+      aksi.push({ label: "Arahkan ke Darurat", field: "alokasi", val: plan.alokasi + sisaDana });
     }
     const pTetap = Math.round(tetap / totalDana * 100);
     const pHarian = Math.round(plan.anggaran / totalDana * 100);
     poin.push(`Komposisi: tetap ${pTetap}%, harian ${pHarian}% (${rp(perHari)}/hari), tabungan & darurat ${pSimpanan}% (${rp(simpanan)}/bln).`);
-    if (plan.gajiRencana > 0 && plan.gajiRencana < tetap) {
-      poin.push(`Perhatian arus kas: Gaji pokok belum cukup menutup seluruh tagihan tetap (${rp(tetap)}). Jaga saldo bawaan agar aman sebelum TPG cair.`);
-    } else if (plan.tpgRencana > 0 && plan.gajiRencana > tetap) {
+    if (plan.gajiRencana >= tetap) {
       const sisaGaji = plan.gajiRencana - tetap;
-      poin.push(`Bila TPG cair belakangan, sisa Gaji setelah tagihan tetap adalah ${rp(sisaGaji)} (${rp(Math.floor(sisaGaji / Math.max(1, plan.hari)))}/hari untuk ${plan.hari} hari penuh).`);
+      poin.push(`Simulasi saat Gaji cair duluan: 4 tagihan utama langsung penuh, pos harian terisi ${rp(Math.min(plan.anggaran, sisaGaji))} (${rp(Math.floor(Math.min(plan.anggaran, sisaGaji) / Math.max(1, plan.hari)))}/hari).`);
     }
-    if (pSimpanan >= 20) poin.push(`Porsi menabung + darurat ${pSimpanan}% sangat sehat untuk keamanan keluarga & anak.`);
-    else poin.push(`Upayakan menaikkan porsi tabungan + darurat bertahap menuju minimal 20% bila kondisi memungkinkan.`);
+    poin.push("Setiap kali menekan Simpan rencana, pos & setoran otomatis siklus berjalan langsung diperbarui.");
   }
   return { cls, ikon, judul, ringkas, poin, aksi };
 }
@@ -718,7 +929,7 @@ function renderAnggaran(s) {
   tampilkanPanduanAnggaran(s);
   $("#fixed-list").innerHTML = s.tetap.map(x => `<li>
       <input type="checkbox" data-paid="${esc(x.id)}" ${x.dibayar ? "checked" : ""} aria-label="Sudah dibayar: ${esc(x.nama)}">
-      <span class="info"><b>${esc(x.nama)}</b><small>${x.dibayar ? "Sudah dibayar" : "Belum dibayar"}</small></span>
+      <span class="info"><b>${esc(x.nama)}</b><small>${x.dibayar ? "Sudah dibayar" : "Belum dibayar (otomatis dikunci dari gaji)"}</small></span>
       <span class="amt">${rp(x.nominal)}</span>
       <span class="acts">${tombol("edit-fixed", x.id, "pencil", "Edit")}${tombol("del-fixed", x.id, "trash-2", "Hapus")}</span></li>`).join("")
     || `<li>${kosongHtml("receipt", "Belum ada tagihan utama.")}</li>`;
@@ -733,30 +944,31 @@ function renderDarurat(s) {
 
   $("#df-cards").innerHTML = `
     <article class="panel sav-card tab">
-      <div class="sav-top"><span class="sav-ico"><i data-lucide="piggy-bank"></i></span><div><h2>Tabungan Keluarga &amp; Anak</h2><small class="muted">Sekolah anak, lebaran, tujuan keluarga</small></div></div>
+      <div class="sav-top"><span class="sav-ico"><i data-lucide="piggy-bank"></i></span><div><h2>Tabungan Keluarga &amp; Anak</h2><small class="muted">Terisi otomatis saat Gaji/TPG mencukupi</small></div></div>
       <p class="big">${rp(sTab)}</p>
       <div class="bar"><span class="blue" style="width:${Math.min(100, pTab)}%"></span></div>
       <p class="note">${Math.round(pTab)}% dari target ${rp(tTab)}. ${sTab >= tTab ? "Target tercapai!" : `Kurang ${rp(tTab - sTab)}.`}</p>
-      <p class="note muted">Rencana siklus ${namaBulan(s.p.bulan)}: ${rp(s.p.alokasiTabungan)} · Sudah disetor: <b>${rp(s.setorTabungan)}</b></p>
+      <p class="note muted">Siklus ${namaBulan(s.p.bulan)}: <b>${rp(s.setorTabungan)}</b> / ${rp(s.p.alokasiTabungan)}</p>
     </article>
     <article class="panel sav-card">
       <div class="sav-top"><span class="sav-ico"><i data-lucide="shield"></i></span><div><h2>Dana Darurat Keluarga</h2><small class="muted">Pengaman mendadak (ideal 6× biaya inti)</small></div></div>
       <p class="big">${rp(sDar)}</p>
       <div class="bar"><span style="width:${Math.min(100, pDar)}%"></span></div>
       <p class="note">${Math.round(pDar)}% dari target ${rp(tDar)}. ${sDar >= tDar ? "Target tercapai!" : `Kurang ${rp(tDar - sDar)}.`}</p>
-      <p class="note muted">Rencana siklus ${namaBulan(s.p.bulan)}: ${rp(s.p.alokasi)} · Sudah disetor: <b>${rp(s.setorDarurat)}</b></p>
+      <p class="note muted">Siklus ${namaBulan(s.p.bulan)}: <b>${rp(s.setorDarurat)}</b> / ${rp(s.p.alokasi)}</p>
     </article>`;
 
   const filt = $("#df-filter")?.value || "";
   const list = [...data.df].filter(d => !filt || kantongOf(d) === filt).sort(terbaru);
   $("#df-list").innerHTML = list.map(d => {
     const isTab = kantongOf(d) === "tabungan";
+    const auto = isAutoDf(d);
     const labelKantong = isTab ? "Tabungan Keluarga & Anak" : "Dana Darurat Keluarga";
     return `<li>
       <span class="ico ${isTab ? "tab" : ""}"><i data-lucide="${d.tipe === "setor" ? (isTab ? "piggy-bank" : "arrow-down-to-line") : "arrow-up-from-line"}"></i></span>
-      <span class="info"><b>${esc(d.keterangan || (d.tipe === "setor" ? "Setoran" : "Penarikan"))}</b><small>${labelKantong}, ${tgl(d.tanggal)}</small></span>
+      <span class="info"><b>${esc(d.keterangan || (d.tipe === "setor" ? "Setoran" : "Penarikan"))} ${auto ? '<span class="badge blue" style="margin-left:.3rem">Otomatis</span>' : ""}</b><small>${labelKantong}, ${tgl(d.tanggal)}</small></span>
       <span class="amt ${d.tipe === "setor" ? (isTab ? "blue" : "ok") : "over"}">${d.tipe === "setor" ? "+" : "-"}${rp(d.nominal)}</span>
-      <span class="acts">${tombol("edit-df", d.id, "pencil", "Edit")}${tombol("del-df", d.id, "trash-2", "Hapus")}</span></li>`;
+      <span class="acts">${auto ? `<span class="muted" style="font-size:.72rem;padding:0 .3rem" title="Diatur otomatis dari tombol Gaji/TPG">Auto</span>` : `${tombol("edit-df", d.id, "pencil", "Edit")}${tombol("del-df", d.id, "trash-2", "Hapus")}`}</span></li>`;
   }).join("") || `<li>${kosongHtml("piggy-bank", "Belum ada catatan setoran atau penarikan.")}</li>`;
 
   grafikDarurat("c-darurat2");
@@ -816,7 +1028,7 @@ function renderRiwayat() {
           <div><dt>Pemasukan</dt><dd>${rp(s.pemasukan)}</dd></div>
           <div><dt>Pengeluaran</dt><dd>${rp(s.pengeluaran)}</dd></div>
           <div><dt>Tabungan + Darurat</dt><dd>${rp(s.setor)}</dd></div>
-          <div><dt>Saldo akhir</dt><dd class="${s.saldo < 0 ? "over" : ""}">${rp(s.saldo)}</dd></div>
+          <div><dt>Saldo kas</dt><dd class="${s.saldo < 0 ? "over" : ""}">${rp(s.saldo)}</dd></div>
         </dl>
       </div>
       <div class="cycle-acts">
@@ -835,8 +1047,8 @@ function evaluasi(s) {
   const perKat = {};
   s.keluar.forEach(t => { const n = kategori(t.kategori).nama; perKat[n] = (perKat[n] || 0) + t.nominal; });
   const top = Object.entries(perKat).sort((a, b) => b[1] - a[1])[0];
-  poin.push(s.sisaAnggaran >= 0 ? `Anggaran harian tersisa ${rp(s.sisaAnggaran)} (terpakai ${Math.round(s.persen)}%).`
-    : `Anggaran harian terlampaui ${rp(-s.sisaAnggaran)}.`);
+  poin.push(s.sisaAnggaran >= 0 ? `Pos harian tersisa ${rp(s.sisaAnggaran)} (terpakai ${Math.round(s.persen)}%).`
+    : `Pos harian terlampaui ${rp(-s.sisaAnggaran)}.`);
   if (top) poin.push(`Pengeluaran terbesar: ${top[0]}, ${rp(top[1])}.`);
   const hariBoros = perHari(s).filter(h => h.tanggal <= hariIni() && h.pakai > h.batas).length;
   poin.push(hariBoros ? `${hariBoros} hari melebihi batas harian.` : "Tidak ada hari yang melebihi batas harian.");
@@ -895,8 +1107,8 @@ function renderLaporan() {
       d.tipe === "setor" ? "Setoran" : "Penarikan", d.keterangan || "", rp(d.nominal)
     ]))}
     <p>Saldo Tabungan Keluarga &amp; Anak di akhir siklus: <b>${rp(saldoKantong("tabungan", batasKantong))}</b> · Saldo Dana Darurat Keluarga: <b>${rp(saldoKantong("darurat", batasKantong))}</b></p>
-    <h3>Anggaran harian</h3>
-    ${tabel(["Keterangan", "Nominal"], [["Anggaran harian", rp(s.anggaran)], ["Terpakai", rp(s.terpakai)], ["Sisa", rp(s.sisaAnggaran)]])}
+    <h3>Pos harian (terplot)</h3>
+    ${tabel(["Keterangan", "Nominal"], [["Terplot untuk harian", rp(s.anggaran)], ["Terpakai", rp(s.terpakai)], ["Sisa", rp(s.sisaAnggaran)]])}
     <h3>Evaluasi siklus</h3><ul>${evaluasi(s).map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
 }
 
@@ -944,14 +1156,19 @@ function grafik(id, config, adaData) {
 }
 
 function grafikAlokasi(s) {
-  const totalTetap = jumlah(s.tetap);
-  const sisa = s.targetPemasukan - totalTetap - s.anggaran - s.p.alokasiTabungan - s.p.alokasi;
-  const items = [
-    ["Kebutuhan utama", totalTetap, "#2F6B4F"],
-    ["Kebutuhan harian", s.anggaran, "#A8BFA0"],
-    ["Tabungan Keluarga & Anak", s.p.alokasiTabungan, "#3B7DA8"],
-    ["Dana Darurat Keluarga", s.p.alokasi, "#C8902F"],
-    ["Belum diarahkan", Math.max(0, sisa), "#7E8F86"]
+  const { plot } = s;
+  const adaMasuk = s.p.gajiMasuk || s.p.tpgMasuk;
+  const items = adaMasuk ? [
+    ["Kebutuhan utama", plot.plotTetap, "#2F6B4F"],
+    ["Kebutuhan harian", plot.plotHarian, "#A8BFA0"],
+    ["Tabungan Keluarga & Anak", plot.plotTabungan, "#3B7DA8"],
+    ["Dana Darurat Keluarga", plot.plotDarurat, "#C8902F"],
+    ["Kelebihan bebas", plot.plotBebas, "#7E8F86"]
+  ].filter(i => i[1] > 0) : [
+    ["Kebutuhan utama (target)", plot.targetTetap, "#2F6B4F"],
+    ["Kebutuhan harian (target)", plot.targetHarian, "#A8BFA0"],
+    ["Tabungan (target)", plot.targetTabungan, "#3B7DA8"],
+    ["Dana Darurat (target)", plot.targetDarurat, "#C8902F"]
   ].filter(i => i[1] > 0);
   grafik("c-alokasi", {
     type: "doughnut",
@@ -1020,7 +1237,7 @@ function grafikDarurat(id) {
 
 /* ================= 7. FORM & DIALOG ================= */
 const modal = $("#modal");
-function bukaForm({ title, note = "", fields, submit = "Simpan", danger = false, extraBtn = null, onSubmit }) {
+function bukaForm({ title, note = "", fields, submit = "Simpan", danger = false, extraHtml = "", extraBtn = null, onSubmit }) {
   const input = f => {
     if (f.type === "select") return `<select name="${f.name}">${f.options.map(([v, t]) => `<option value="${esc(v)}" ${v === f.value ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
     const req = f.optional ? "" : "required";
@@ -1032,6 +1249,7 @@ function bukaForm({ title, note = "", fields, submit = "Simpan", danger = false,
     ${fields.map(f => f.type === "check"
       ? `<label class="check"><input type="checkbox" name="${f.name}" ${f.value ? "checked" : ""}>${f.label}</label>`
       : `<label data-field="${f.name}">${f.label}${input(f)}</label>`).join("")}
+    ${extraHtml}
     <div class="row">
       ${extraBtn ? `<button type="button" class="btn ${extraBtn.danger ? "danger" : ""}" data-extra style="margin-right:auto">${esc(extraBtn.label)}</button>` : ""}
       <button type="button" class="btn" data-close>Batal</button>
@@ -1060,9 +1278,26 @@ function bukaForm({ title, note = "", fields, submit = "Simpan", danger = false,
 const konfirmasi = (title, note, onYes, submit = "Hapus") =>
   bukaForm({ title, note: esc(note), fields: [], submit, danger: true, onSubmit: () => { onYes(); } });
 
-/* Form tombol 1 (Gaji) & tombol 2 (TPG) */
+function htmlPreviewPlot(simP, jmlHari, sudahTerpakai = 0) {
+  const pl = hitungPlot(simP, "9999-12-31", data.df);
+  const hariEf = Math.max(1, jmlHari);
+  const perHariBaru = Math.max(0, Math.floor((pl.plotHarian - sudahTerpakai) / hariEf));
+  const baris = [
+    ...pl.posTetap.map(x => `<li><span>${esc(x.nama)}</span><b class="${x.penuh ? "ok" : ""}">${rp(x.terplot)}${x.penuh ? " ✓" : ` / ${rp(x.target)}`}</b></li>`),
+    `<li><span>Kebutuhan sehari-hari</span><b>${rp(pl.plotHarian)}${pl.plotHarian >= pl.targetHarian ? " ✓" : ""}</b></li>`,
+    `<li><span>Tabungan Keluarga &amp; Anak</span><b class="${pl.plotTabungan > 0 ? "blue" : ""}">${rp(pl.plotTabungan)}${pl.plotTabungan >= pl.targetTabungan && pl.targetTabungan > 0 ? " ✓" : ""}</b></li>`,
+    `<li><span>Dana Darurat Keluarga</span><b class="${pl.plotDarurat > 0 ? "ok" : ""}">${rp(pl.plotDarurat)}${pl.plotDarurat >= pl.targetDarurat && pl.targetDarurat > 0 ? " ✓" : ""}</b></li>`
+  ];
+  if (pl.plotBebas > 0) baris.push(`<li><span>Kelebihan bebas</span><b class="ok">${rp(pl.plotBebas)}</b></li>`);
+  return `<div class="plot-preview-title">Hasil plot otomatis saat disimpan (${rp(pl.totalDanaPlot)}):</div>
+    <ul>${baris.join("")}</ul>
+    <p class="plot-preview-foot ${perHariBaru === 0 ? "warn" : ""}">Batas harian otomatis: ${rp(perHariBaru)}/hari (untuk ${hariEf} hari)</p>`;
+}
+
+/* Form tombol 1 (Gaji) & tombol 2 (TPG) dengan pratinjau live auto-plot */
 function formTerimaPemasukan(jenis) {
   const p = periodeAktif();
+  const sAktif = hitung(p);
   const isGaji = jenis === "gaji";
   const sudah = isGaji ? p.gajiMasuk : p.tpgMasuk;
   const label = isGaji ? "Gaji" : "TPG / Sertifikasi";
@@ -1072,20 +1307,17 @@ function formTerimaPemasukan(jenis) {
   const extra = isGaji && sudah
     ? { label: "Mulai Gaji Bulan Baru", onClick: () => formMulaiSiklus(bulanBerikut(p.bulan), "gaji") }
     : sudah
-      ? { label: `Batalkan cair`, danger: true, onClick: () => {
-          simpanPeriode({ ...p, ...(isGaji ? { gajiMasuk: false, gajiNominal: 0, gajiTgl: "" } : { tpgMasuk: false, tpgNominal: 0, tpgTgl: "" }) });
-          toast(`Status ${label} dikembalikan ke belum masuk.`);
+      ? { label: "Batalkan cair", danger: true, onClick: () => {
+          const patch = isGaji ? { gajiMasuk: false, gajiNominal: 0, gajiTgl: "" } : { tpgMasuk: false, tpgNominal: 0, tpgTgl: "" };
+          if (simpanPeriodeDanPlot({ ...p, ...patch })) toast(`Status ${label} dibatalkan & plot disesuaikan ulang.`);
         }}
       : null;
 
-  bukaForm({
+  const form = bukaForm({
     title: sudah ? `Edit ${label} — ${namaBulan(p.bulan)}` : `Terima ${label} — ${namaBulan(p.bulan)}`,
-    note: isGaji && !sudah
-      ? "Jika ini gaji pertama untuk siklus ini, tanggal mulai siklus otomatis menyesuaikan ke tanggal masuk."
-      : isGaji && sudah
-        ? "Gaji siklus ini sudah tercatat. Edit nominal/tanggal di sini, atau klik Mulai Gaji Bulan Baru bila ini gaji bulan berikutnya."
-        : "TPG langsung menambah sisa saldo kas siklus berjalan tanpa mengubah jatah mulai Gaji.",
-    submit: sudah ? "Simpan perubahan" : `Catat ${label} Masuk`,
+    note: "Sekali klik, dana langsung dibagi otomatis ke Tagihan Utama → Harian → Tabungan → Dana Darurat.",
+    submit: sudah ? "Simpan & Plot Ulang" : "Catat & Plot Otomatis",
+    extraHtml: `<div class="plot-preview" id="modal-plot-preview"></div>`,
     extraBtn: extra,
     fields: [
       { name: "nominal", label: `Nominal ${label} diterima`, type: "money", value: nominalAwal },
@@ -1106,32 +1338,51 @@ function formTerimaPemasukan(jenis) {
         patch.mulai = v.tanggal;
         patch.hari = hariSiklus(v.tanggal, p.bulan, tglGajianDef());
       }
-      simpanPeriode({ ...p, ...patch });
-      toast(`${label} sebesar ${rp(v.nominal)} berhasil dicatat.`);
+      const res = simpanPeriodeDanPlot({ ...p, ...patch });
+      if (!res) return false;
+      toast(`${label} ${rp(v.nominal)} masuk & otomatis terplot ke semua pos.`);
     }
   });
+
+  const updatePreview = () => {
+    const nom = bulatPos(angka(form.elements.nominal.value));
+    const tglIn = form.elements.tanggal.value || hariIni();
+    const geser = !!form.elements.geserMulai?.checked;
+    const simP = {
+      ...p,
+      ...(isGaji ? { gajiMasuk: true, gajiNominal: nom, gajiTgl: tglIn } : { tpgMasuk: true, tpgNominal: nom, tpgTgl: tglIn }),
+      ...(isGaji && !sudah && geser ? { mulai: tglIn, hari: hariSiklus(tglIn, p.bulan, tglGajianDef()) } : {})
+    };
+    const jmlHari = (isGaji && !sudah && geser) ? simP.hari : Math.max(1, sAktif.sisaHari);
+    $("#modal-plot-preview", form).innerHTML = htmlPreviewPlot(simP, jmlHari, sAktif.terpakai);
+  };
+  form.elements.nominal.addEventListener("input", updatePreview);
+  form.elements.tanggal.addEventListener("change", updatePreview);
+  form.elements.geserMulai?.addEventListener("change", updatePreview);
+  updatePreview();
 }
 
-/* Mulai siklus bulanan baru (Jan–Des) */
+/* Mulai siklus bulanan baru (Jan–Des) + langsung auto-plot bila Gaji/TPG dipilih masuk */
 function formMulaiSiklus(bulanTarget, sumberDefault = "gaji") {
   const lama = periodeAktif();
   const bulanDef = bulanTarget || bulanBerikut(lama.bulan);
   const tglDef = hariIni();
   const form = bukaForm({
     title: `Mulai siklus ${namaBulan(bulanDef)}`,
-    note: "Siklus lama otomatis ditutup tepat sehari sebelum tanggal mulai baru. Sisa saldo terbawa bila dicentang.",
-    submit: "Mulai siklus",
+    note: "Siklus lama otomatis ditutup sehari sebelum tanggal mulai baru. Dana yang masuk langsung terplot ke setiap pos.",
+    submit: "Mulai & Plot Otomatis",
+    extraHtml: `<div class="plot-preview" id="modal-plot-preview"></div>`,
     fields: [
       { name: "bulan", label: "Bulan siklus", type: "select", value: bulanDef, options: opsiBulan(bulanDef) },
-      { name: "mulai", label: "Tanggal mulai (saat dana pertama masuk)", type: "date", value: tglDef },
+      { name: "mulai", label: "Tanggal mulai (saat dana masuk)", type: "date", value: tglDef },
       { name: "hari", label: "Estimasi hari sampai gajian berikutnya", type: "number", value: hariSiklus(tglDef, bulanDef, tglGajianDef()), min: 1, max: 62 },
       { name: "sumber", label: "Penghasilan yang sudah masuk sekarang", type: "select", value: sumberDefault,
         options: [["gaji", "Gaji sudah masuk"], ["tpg", "TPG sudah masuk lebih dulu"], ["belum", "Belum ada (susun rencana dulu)"]] },
       { name: "nominalAwal", label: "Nominal diterima", type: "money", value: sumberDefault === "tpg" ? tpgDef() : gajiDef(), optional: true },
-      { name: "anggaran", label: "Anggaran kebutuhan harian", type: "money", value: AWAL.anggaran, optional: true },
-      { name: "alokasiTabungan", label: "Alokasi Tabungan Keluarga & Anak", type: "money", value: AWAL.alokasiTabungan, optional: true },
-      { name: "alokasi", label: "Alokasi Dana Darurat Keluarga", type: "money", value: AWAL.alokasiDarurat, optional: true },
-      { name: "bawa", label: "Bawa sisa saldo dari siklus sebelumnya", type: "check", value: true }
+      { name: "anggaran", label: "Target kebutuhan harian", type: "money", value: AWAL.anggaran, optional: true },
+      { name: "alokasiTabungan", label: "Target Tabungan Keluarga & Anak", type: "money", value: AWAL.alokasiTabungan, optional: true },
+      { name: "alokasi", label: "Target Dana Darurat Keluarga", type: "money", value: AWAL.alokasiDarurat, optional: true },
+      { name: "bawa", label: "Bawa sisa saldo dari siklus sebelumnya sebagai cadangan", type: "check", value: true }
     ],
     onSubmit: v => {
       if (v.mulai > hariIni()) { toast("Tanggal mulai tidak boleh di masa depan.", true); return false; }
@@ -1140,44 +1391,52 @@ function formMulaiSiklus(bulanTarget, sumberDefault = "gaji") {
       const saldoAwal = v.bawa ? hitung(lama, tambahHari(v.mulai, -1)).saldo : 0;
       const tetap = (lama.tetap?.length ? lama.tetap : AWAL.tetap.map(([id, nama, nominal]) => ({ id, nama, nominal })))
         .map(t => ({ id: t.id || uid(), nama: t.nama, nominal: bulatPos(t.nominal), dibayar: false }));
-      simpanPeriode({
-        id: uid(),
-        bulan: v.bulan,
-        tahun: Number(v.bulan.slice(0, 4)),
-        mulai: v.mulai,
-        hari: v.hari,
-        gajiRencana: gajiDef(),
-        tpgRencana: tpgDef(),
-        gajiMasuk: v.sumber === "gaji",
-        gajiNominal: v.sumber === "gaji" ? v.nominalAwal : 0,
-        gajiTgl: v.sumber === "gaji" ? v.mulai : "",
-        tpgMasuk: v.sumber === "tpg",
-        tpgNominal: v.sumber === "tpg" ? v.nominalAwal : 0,
-        tpgTgl: v.sumber === "tpg" ? v.mulai : "",
-        anggaran: v.anggaran,
-        alokasiTabungan: v.alokasiTabungan,
-        alokasi: v.alokasi,
-        saldoAwal,
-        tetap
-      });
+      const newP = {
+        id: uid(), bulan: v.bulan, tahun: Number(v.bulan.slice(0, 4)), mulai: v.mulai, hari: v.hari,
+        gajiRencana: gajiDef(), tpgRencana: tpgDef(),
+        gajiMasuk: v.sumber === "gaji", gajiNominal: v.sumber === "gaji" ? v.nominalAwal : 0, gajiTgl: v.sumber === "gaji" ? v.mulai : "",
+        tpgMasuk: v.sumber === "tpg", tpgNominal: v.sumber === "tpg" ? v.nominalAwal : 0, tpgTgl: v.sumber === "tpg" ? v.mulai : "",
+        anggaran: v.anggaran, alokasiTabungan: v.alokasiTabungan, alokasi: v.alokasi, saldoAwal, tetap
+      };
+      if (!simpanPeriodeDanPlot(newP)) return false;
       tahunSiklus = Number(v.bulan.slice(0, 4));
       formKotor = false;
-      toast(`Siklus ${namaBulan(v.bulan)} dimulai.`);
+      toast(`Siklus ${namaBulan(v.bulan)} dimulai & otomatis terplot.`);
     }
   });
+
+  const updatePreview = () => {
+    const s = form.elements.sumber.value;
+    const nom = s === "belum" ? 0 : bulatPos(angka(form.elements.nominalAwal.value));
+    const tetap = lama.tetap?.length ? lama.tetap : AWAL.tetap.map(([id, nama, nominal]) => ({ id, nama, nominal, dibayar: false }));
+    const simP = {
+      id: "preview", bulan: form.elements.bulan.value, mulai: "9999-12-30", hari: Number(form.elements.hari.value) || 30,
+      gajiMasuk: s === "gaji", gajiNominal: s === "gaji" ? nom : 0, gajiTgl: "9999-12-30",
+      tpgMasuk: s === "tpg", tpgNominal: s === "tpg" ? nom : 0, tpgTgl: "9999-12-30",
+      anggaran: bulatPos(angka(form.elements.anggaran.value)),
+      alokasiTabungan: bulatPos(angka(form.elements.alokasiTabungan.value)),
+      alokasi: bulatPos(angka(form.elements.alokasi.value)),
+      tetap: tetap.map(t => ({ ...t, dibayar: false }))
+    };
+    const box = $("#modal-plot-preview", form);
+    box.hidden = s === "belum";
+    if (s !== "belum") box.innerHTML = htmlPreviewPlot(simP, simP.hari, 0);
+  };
   const atur = () => {
     const s = form.elements.sumber.value;
-    const fld = $('[data-field="nominalAwal"]', form);
-    fld.hidden = s === "belum";
+    $('[data-field="nominalAwal"]', form).hidden = s === "belum";
     if (s === "gaji") form.elements.nominalAwal.value = rp(gajiDef());
     else if (s === "tpg") form.elements.nominalAwal.value = rp(tpgDef());
+    updatePreview();
   };
   const hitungUlangHari = () => {
     form.elements.hari.value = hariSiklus(form.elements.mulai.value || tglDef, form.elements.bulan.value, tglGajianDef());
+    updatePreview();
   };
   form.elements.sumber.onchange = atur;
   form.elements.bulan.onchange = hitungUlangHari;
   form.elements.mulai.onchange = hitungUlangHari;
+  ["nominalAwal", "hari", "anggaran", "alokasiTabungan", "alokasi"].forEach(k => form.elements[k].addEventListener("input", updatePreview));
   atur();
 }
 
@@ -1222,10 +1481,11 @@ function formKantong(kantong, tipe, d = {}) {
   const s = hitung(p);
   const label = k === "tabungan" ? "Tabungan Keluarga & Anak" : "Dana Darurat Keluarga";
   const sisaRencana = k === "tabungan" ? Math.max(0, p.alokasiTabungan - s.setorTabungan) : Math.max(0, p.alokasi - s.setorDarurat);
-  const defNom = d.id ? d.nominal : (t === "setor" ? (sisaRencana || (k === "tabungan" ? p.alokasiTabungan : p.alokasi)) : 0);
+  const defNom = d.id ? d.nominal : (t === "setor" ? (sisaRencana || 0) : 0);
 
   bukaForm({
     title: `${d.id ? "Edit " : ""}${t === "setor" ? "Setor" : "Tarik"} ${label}`,
+    note: t === "setor" ? "Setoran manual ikut diperhitungkan agar plot otomatis tidak menyetor ganda." : "",
     fields: [
       { name: "nominal", label: "Nominal", type: "money", value: defNom },
       { name: "tanggal", label: "Tanggal", type: "date", value: d.tanggal || hariIni() },
@@ -1251,8 +1511,8 @@ function formTetap(x = {}) {
       const p = periodeAktif();
       const item = { id: x.id || uid(), nama: potong(v.nama, 120), nominal: bulatPos(v.nominal), dibayar: !!x.dibayar };
       const tetap = x.id ? p.tetap.map(t => t.id === x.id ? item : t) : [...p.tetap, item];
-      simpanPeriode({ ...p, tetap });
-      toast("Tagihan utama disimpan.");
+      if (!simpanPeriodeDanPlot({ ...p, tetap })) return false;
+      toast("Tagihan utama disimpan & plot diperbarui.");
     }
   });
 }
@@ -1434,6 +1694,23 @@ const cari = (key, id) => data[key].find(x => x.id === id);
 const AKSI = {
   "gaji-btn": () => formTerimaPemasukan("gaji"),
   "tpg-btn": () => formTerimaPemasukan("tpg"),
+  "sync-plot": () => {
+    if (simpanPeriodeDanPlot(periodeAktif())) toast("Plot otomatis disinkronkan.");
+  },
+  "sweep-tab": id => {
+    const p = periodeAktif();
+    const nom = bulatPos(id);
+    if (!nom) return;
+    simpan("df", "bebas-tab-" + uid(), { kantong: "tabungan", tipe: "setor", tanggal: hariIni(), nominal: nom, keterangan: `Kelebihan ${namaBulan(p.bulan)}`, dibuat: Date.now() });
+    toast(`${rp(nom)} dimasukkan ke Tabungan Keluarga & Anak.`);
+  },
+  "sweep-dar": id => {
+    const p = periodeAktif();
+    const nom = bulatPos(id);
+    if (!nom) return;
+    simpan("df", "bebas-dar-" + uid(), { kantong: "darurat", tipe: "setor", tanggal: hariIni(), nominal: nom, keterangan: `Kelebihan ${namaBulan(p.bulan)}`, dibuat: Date.now() });
+    toast(`${rp(nom)} dimasukkan ke Dana Darurat Keluarga.`);
+  },
   "extend-days": () => {
     const p = periodeAktif();
     const hariBaru = Math.min(62, p.hari + 5);
@@ -1443,23 +1720,19 @@ const AKSI = {
   },
   "apply-template": () => konfirmasi(
     "Terapkan pola Rp7.000.000?",
-    "Target Gaji Rp3.900.000, TPG Rp3.100.000, Harian Rp3.000.000, Tabungan Keluarga & Anak Rp1.200.000, Dana Darurat Rp1.000.000, serta 4 tagihan utama (total Rp1.800.000) akan diterapkan ke siklus berjalan. Status cair Gaji/TPG dan transaksi tidak dihapus.",
+    "Target Gaji Rp3.900.000, TPG Rp3.100.000, Harian Rp3.000.000, Tabungan Rp1.200.000, Darurat Rp1.000.000, dan 4 tagihan utama (total Rp1.800.000) akan diterapkan & langsung di-plot ulang.",
     () => {
       const p = periodeAktif();
-      simpanPeriode({
+      const res = simpanPeriodeDanPlot({
         ...p,
-        gajiRencana: AWAL.gaji,
-        tpgRencana: AWAL.tpg,
-        anggaran: AWAL.anggaran,
-        alokasiTabungan: AWAL.alokasiTabungan,
-        alokasi: AWAL.alokasiDarurat,
+        gajiRencana: AWAL.gaji, tpgRencana: AWAL.tpg, anggaran: AWAL.anggaran,
+        alokasiTabungan: AWAL.alokasiTabungan, alokasi: AWAL.alokasiDarurat,
         tetap: AWAL.tetap.map(([id, nama, nominal]) => {
           const lama = p.tetap.find(t => t.id === id);
           return { id, nama, nominal, dibayar: !!lama?.dibayar };
         })
       });
-      formKotor = false;
-      toast("Pola Rp7.000.000 diterapkan.");
+      if (res) { formKotor = false; toast("Pola Rp7.000.000 diterapkan & di-plot ulang."); }
     },
     "Terapkan"
   ),
@@ -1468,18 +1741,22 @@ const AKSI = {
   "del-tx": id => konfirmasi("Hapus transaksi?", "Transaksi yang dihapus tidak bisa dikembalikan.", () => { hapus("tx", id); toast("Transaksi dihapus."); }),
   "add-fixed": () => formTetap(),
   "edit-fixed": id => formTetap(periodeAktif().tetap.find(t => t.id === id)),
-  "del-fixed": id => konfirmasi("Hapus tagihan utama?", "Hanya dihapus dari siklus berjalan.", () => {
+  "del-fixed": id => konfirmasi("Hapus tagihan utama?", "Hanya dihapus dari siklus berjalan dan pos akan di-plot ulang.", () => {
     const p = periodeAktif();
-    simpanPeriode({ ...p, tetap: p.tetap.filter(t => t.id !== id) });
-    toast("Tagihan utama dihapus.");
+    if (simpanPeriodeDanPlot({ ...p, tetap: p.tetap.filter(t => t.id !== id) })) toast("Tagihan utama dihapus & plot diperbarui.");
   }),
   "tab-setor": () => formKantong("tabungan", "setor"),
   "tab-tarik": () => formKantong("tabungan", "tarik"),
   "df-setor": () => formKantong("darurat", "setor"),
   "df-tarik": () => formKantong("darurat", "tarik"),
-  "edit-df": id => formKantong(null, null, cari("df", id)),
+  "edit-df": id => {
+    const item = cari("df", id);
+    if (isAutoDf(item)) return toast("Catatan ini diatur otomatis dari Gaji/TPG. Ubah di Dashboard atau Anggaran.");
+    formKantong(null, null, item);
+  },
   "del-df": id => {
     const item = cari("df", id);
+    if (isAutoDf(item)) return toast("Catatan ini diatur otomatis dari Gaji/TPG.");
     const k = kantongOf(item);
     if (!kantongValid(k, data.df.filter(x => x.id !== id))) return toast("Tidak bisa dihapus: saldo akan menjadi negatif.", true);
     konfirmasi("Hapus catatan?", "Saldo akan dihitung ulang.", () => { hapus("df", id); toast("Catatan dihapus."); });
@@ -1624,9 +1901,10 @@ function pasangEvent() {
     if (v.gajiRencana < 0 || v.tpgRencana < 0 || v.anggaran < 0 || v.alokasiTabungan < 0 || v.alokasi < 0) {
       return toast("Nilai rencana tidak boleh negatif.", true);
     }
+    const res = simpanPeriodeDanPlot({ ...p, ...v });
+    if (!res) return;
     formKotor = false;
-    simpanPeriode({ ...p, ...v });
-    toast("Rencana siklus disimpan.");
+    toast("Rencana disimpan & pos otomatis diperbarui.");
   });
 
   $("#backup-form").addEventListener("submit", e => {
