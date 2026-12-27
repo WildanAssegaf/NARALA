@@ -251,11 +251,83 @@ function render() {
   ({ dashboard: renderDashboard, transaksi: renderTransaksi, anggaran: renderAnggaran, darurat: renderDarurat,
      riwayat: renderRiwayat, laporan: renderLaporan, pengaturan: renderPengaturan })[halaman](hitung(p));
   icons();
+  aturReveal();
+}
+
+/* ---------- Scroll reveal ---------- */
+const gerakKurang = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const pilihReveal = el => [
+  ...$$(".hero, .ledger, .panel, .filters, .report", el),
+  ...$$(":scope > .row, #dash-alert > .alert", el)
+];
+let pengamatReveal, rafReveal;
+
+function buatPengamatReveal() {
+  if (pengamatReveal || !("IntersectionObserver" in window) || gerakKurang()) return;
+  pengamatReveal = new IntersectionObserver(entries => {
+    const masuk = entries.filter(e => e.isIntersecting);
+    masuk.forEach((e, i) => {
+      const el = e.target;
+      el.style.transitionDelay = `${Math.min(i * 65, 260)}ms`;
+      el.classList.add("is-visible");
+      pengamatReveal.unobserve(el);
+    });
+  }, { threshold: 0.01, rootMargin: "0px 0px -24px 0px" });
+}
+
+function resetReveal(el) {
+  cancelAnimationFrame(rafReveal);
+  if (!el) return;
+  pilihReveal(el).forEach(node => {
+    pengamatReveal?.unobserve(node);
+    delete node.dataset.revealInit;
+    node.style.transitionDelay = "";
+    node.classList.remove("is-visible");
+  });
+}
+
+function aturReveal() {
+  const aktif = $(".page.active");
+  if (!aktif) return;
+  const nodes = pilihReveal(aktif);
+  if (!nodes.length) return;
+  if (!("IntersectionObserver" in window) || gerakKurang()) {
+    nodes.forEach(n => n.classList.add("reveal", "is-visible"));
+    return;
+  }
+  buatPengamatReveal();
+  nodes.forEach(n => {
+    if (n.dataset.revealInit) return;
+    n.dataset.revealInit = "pending";
+    n.classList.add("reveal");
+    n.classList.remove("is-visible");
+    n.style.transitionDelay = "";
+  });
+  cancelAnimationFrame(rafReveal);
+  rafReveal = requestAnimationFrame(() => {
+    rafReveal = requestAnimationFrame(() => {
+      const kini = $(".page.active");
+      if (!kini) return;
+      pilihReveal(kini).forEach(n => {
+        if (n.dataset.revealInit === "pending" && n.isConnected) {
+          n.dataset.revealInit = "1";
+          pengamatReveal.observe(n);
+        }
+      });
+    });
+  });
 }
 
 function renderDashboard(s) {
   const sisaHariIni = s.batas - s.hariIniKeluar;
   const [cls, teks, ikon] = status(s.hariIniKeluar, s.batas);
+  const [saldoCls, saldoIkon, saldoTeks] = s.saldo < 0
+    ? ["over", "octagon-alert", s.belumDibayar > 0 ? `Saldo minus, tagihan belum dibayar ${rp(s.belumDibayar)}` : "Saldo minus"]
+    : s.belumDibayar > 0
+      ? ["warn", "clock", `Belum dipotong tagihan ${rp(s.belumDibayar)}`]
+      : s.tetap.length
+        ? ["ok", "circle-check", "Semua tagihan tetap lunas"]
+        : ["info", "wallet", "Kas tersedia periode ini"];
   const habis = s.sisaHari === 0;
   $("#dash-alert").innerHTML = habis
     ? `<div class="alert"><span>Periode ini sudah berakhir. Mulai periode baru agar batas harian dihitung ulang.</span><button class="btn primary" data-action="new-period">Mulai periode baru</button></div>` : "";
@@ -263,9 +335,18 @@ function renderDashboard(s) {
   const hari = perHari(s), now = hariIni();
   const max = Math.max(1, ...hari.map(h => h.pakai));
   $("#hero").innerHTML = `
-    <p class="label">${sisaHariIni >= 0 ? "Boleh dipakai hari ini" : "Lewat dari batas hari ini"}</p>
-    <p class="big">${rp(Math.abs(sisaHariIni))}</p>
-    <p class="state ${cls}"><i data-lucide="${ikon}"></i>${teks}</p>
+    <div class="hero-main">
+      <div class="hero-stat">
+        <p class="label">${sisaHariIni >= 0 ? "Boleh dipakai hari ini" : "Lewat dari batas hari ini"}</p>
+        <p class="big">${rp(Math.abs(sisaHariIni))}</p>
+        <p class="state ${cls}"><i data-lucide="${ikon}"></i>${teks}</p>
+      </div>
+      <div class="hero-stat">
+        <p class="label">Sisa saldo</p>
+        <p class="big ${s.saldo < 0 ? "over" : ""}">${rp(s.saldo)}</p>
+        <p class="state ${saldoCls}"><i data-lucide="${saldoIkon}"></i>${saldoTeks}</p>
+      </div>
+    </div>
     <div class="hero-sub">
       <span>Batas harian <b>${rp(s.batas)}</b></span>
       <span>Terpakai hari ini <b>${rp(s.hariIniKeluar)}</b></span>
@@ -851,6 +932,7 @@ function pindah() {
   formKotor = false;
   $$(".page").forEach(p => p.classList.toggle("active", p.id === "page-" + halaman));
   $$("[data-nav]").forEach(a => a.classList.toggle("active", a.dataset.nav === halaman));
+  resetReveal($("#page-" + halaman));
   $("#more").close();
   window.scrollTo(0, 0);
   if (user) render();
@@ -920,6 +1002,7 @@ function pasangEvent() {
 
 function mulai() {
   window.naralaReady = true;
+  document.documentElement.classList.add("reveal-ready");
   setTema(bacaLokal("narala-tema") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
   pasangNavigasi();
   pasangEvent();
