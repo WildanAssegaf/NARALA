@@ -42,7 +42,7 @@ const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const rp = n => (n < 0 ? "-" : "") + "Rp" + Math.abs(Math.round(n || 0)).toLocaleString("id-ID");
 const rpRingkas = n => Math.abs(n) >= 1e6 ? (n / 1e6).toLocaleString("id-ID", { maximumFractionDigits: 1 }) + " jt"
   : Math.abs(n) >= 1e3 ? Math.round(n / 1e3) + " rb" : String(n);
-const angka = s => { const t = String(s).trim(); const n = Number(t.replace(/\D/g, "")) || 0; return t.startsWith("-") ? -n : n; };
+const angka = s => { const t = String(s).trim(); const n = Number(t.replace(/\D/g, "")) || 0; return (t.startsWith("-") ? -n : n) || 0; };
 const uid = () => crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 const jumlah = (arr, f = x => x.nominal) => arr.reduce((a, x) => a + (Number(f(x)) || 0), 0);
 
@@ -329,8 +329,27 @@ function renderDashboard(s) {
         ? ["ok", "circle-check", "Semua tagihan tetap lunas"]
         : ["info", "wallet", "Kas tersedia periode ini"];
   const habis = s.sisaHari === 0;
-  $("#dash-alert").innerHTML = habis
-    ? `<div class="alert"><span>Periode ini sudah berakhir. Mulai periode baru agar batas harian dihitung ulang.</span><button class="btn primary" data-action="new-period">Mulai periode baru</button></div>` : "";
+  const totalDana = (s.p.saldoAwal || 0) + s.pemasukan;
+  const defisitRencana = (jumlah(s.tetap) + s.p.alokasi + s.p.anggaran) - totalDana;
+
+  let alertHtml = "";
+  if (habis) {
+    alertHtml = `<div class="alert"><span>Periode ini sudah berakhir. Mulai periode baru agar batas harian dihitung ulang.</span><button class="btn primary" data-action="new-period">Mulai periode baru</button></div>`;
+  } else if (s.hariIniKeluar > s.batas) {
+    const lebih = s.hariIniKeluar - s.batas;
+    const besokTxt = s.sisaHari > 1 ? `Batas besok menyesuaikan ke ${rp(s.besok)}/hari.` : "Ini hari terakhir periode.";
+    alertHtml = `<div class="alert over-box"><span>Hari ini lewat batas <b>${rp(lebih)}</b>. ${besokTxt} Tetap tenang—dahulukan kebutuhan penting saja.</span><a class="btn sm" href="#transaksi">Cek transaksi</a></div>`;
+  } else if (s.belumDibayar > 0 && s.saldo - s.belumDibayar < 0) {
+    alertHtml = `<div class="alert over-box"><span>Sisa saldo <b>${rp(s.saldo)}</b> belum cukup menutup tagihan tetap belum dibayar (<b>${rp(s.belumDibayar)}</b>). Kurang <b>${rp(s.belumDibayar - s.saldo)}</b>.</span><a class="btn sm" href="#anggaran">Atur anggaran</a></div>`;
+  } else if (defisitRencana > 0) {
+    alertHtml = `<div class="alert"><span>Rencana periode ini melebihi total dana <b>${rp(defisitRencana)}</b>. Data tetap tersimpan bebas—cek opsi penyesuaian di Anggaran.</span><a class="btn sm" href="#anggaran">Lihat saran</a></div>`;
+  } else if (s.hariIniKeluar > 0 && s.hariIniKeluar >= s.batas * 0.8) {
+    const sisa = s.batas - s.hariIniKeluar;
+    alertHtml = `<div class="alert"><span>Mendekati batas harian (tersisa <b>${rp(sisa)}</b> hari ini). Jika perlu jaga ritme, perkiraan batas besok <b>${rp(s.sisaHari > 1 ? s.besok : 0)}</b>/hari.</span></div>`;
+  } else if (s.belumDibayar > 0) {
+    alertHtml = `<div class="alert info-box"><span>Ada tagihan tetap belum dibayar <b>${rp(s.belumDibayar)}</b>. Kas bersih setelah tagihan: <b>${rp(s.saldo - s.belumDibayar)}</b>.</span><a class="btn sm" href="#anggaran">Tandai bayar</a></div>`;
+  }
+  $("#dash-alert").innerHTML = alertHtml;
 
   const hari = perHari(s), now = hariIni();
   const max = Math.max(1, ...hari.map(h => h.pakai));
@@ -400,6 +419,122 @@ function renderTransaksi() {
 }
 
 let formKotor = false;  // jangan timpa isian yang sedang diketik
+function nilaiFormAnggaran(s) {
+  const f = $("#budget-form"), p = s.p;
+  if (!formKotor || !f) {
+    return {
+      mulai: p.mulai, hari: Math.max(1, p.hari || 1), gaji: p.gaji || 0,
+      anggaran: p.anggaran || 0, alokasi: p.alokasi || 0, saldoAwal: p.saldoAwal || 0
+    };
+  }
+  return {
+    mulai: f.mulai.value || p.mulai,
+    hari: Math.max(1, Number(f.hari.value) || p.hari || 1),
+    gaji: angka(f.gaji.value),
+    anggaran: angka(f.anggaran.value),
+    alokasi: angka(f.alokasi.value),
+    saldoAwal: angka(f.saldoAwal.value)
+  };
+}
+
+function buatPanduanAnggaran(s, plan) {
+  const tetap = jumlah(s.tetap);
+  const masukLain = jumlah(s.masukLain);
+  const danaTambahan = plan.saldoAwal + masukLain;
+  const totalDana = plan.gaji + danaTambahan;
+  const totalRencana = tetap + plan.alokasi + plan.anggaran;
+  const sisaGaji = plan.gaji - totalRencana;
+  const sisaDana = totalDana - totalRencana;
+  const hari = Math.max(1, plan.hari || 1);
+  const perHari = Math.floor(plan.anggaran / hari);
+  const kurangTarget = Math.max(0, (data.settings.dfTarget || 0) - saldoDarurat());
+
+  const bagianDana = [`gaji ${rp(plan.gaji)}`];
+  if (plan.saldoAwal) bagianDana.push(`saldo bawaan ${rp(plan.saldoAwal)}`);
+  if (masukLain) bagianDana.push(`pemasukan tambahan ${rp(masukLain)}`);
+  const ringkas = `Total dana ${rp(totalDana)} (${bagianDana.join(", ")}) · Total rencana ${rp(totalRencana)} (tetap ${rp(tetap)}, harian ${rp(plan.anggaran)}, darurat ${rp(plan.alokasi)}).`;
+
+  const poin = [], aksi = [];
+  let cls = "ok", ikon = "circle-check", judul = "";
+
+  if (totalDana <= 0) {
+    cls = "info"; ikon = "info"; judul = "Rencana tetap bisa disimpan";
+    poin.push("Belum ada dana tercatat pada periode ini. Anda tetap bebas menyusun rencana sekarang, lalu isi gaji, saldo bawaan, atau pemasukan tambahan saat dana sudah tersedia.");
+  } else if (sisaDana < 0) {
+    const defisit = -sisaDana;
+    cls = "warn"; ikon = "lightbulb";
+    judul = `Tetap bisa disimpan — rencana melebihi total dana ${rp(defisit)}`;
+    poin.push(`Angka ini tidak dikunci. Jika memang ingin disimpan apa adanya, siapkan dana cadangan atau pemasukan tambahan minimal ${rp(defisit)} agar saldo akhir tidak minus.`);
+    if (plan.alokasi > 0) {
+      const alokasiBaru = Math.max(0, plan.alokasi - defisit);
+      const sisaDef = defisit - (plan.alokasi - alokasiBaru);
+      poin.push(sisaDef === 0
+        ? `Opsi 1: Sesuaikan sementara alokasi dana darurat dari ${rp(plan.alokasi)} menjadi ${rp(alokasiBaru)} agar rencana kembali pas.`
+        : `Opsi 1: Turunkan sementara alokasi dana darurat ke Rp0, lalu tutup sisa ${rp(sisaDef)} dari pos lain atau pemasukan tambahan.`);
+      aksi.push({ label: `Atur darurat ${rp(alokasiBaru)}`, field: "alokasi", val: alokasiBaru });
+    }
+    if (plan.anggaran > 0) {
+      const anggaranBaru = Math.max(0, plan.anggaran - defisit);
+      const perHariBaru = Math.floor(anggaranBaru / hari);
+      const selisihHarian = Math.max(0, perHari - perHariBaru);
+      const sisaDef = defisit - (plan.anggaran - anggaranBaru);
+      poin.push(sisaDef === 0
+        ? `Opsi 2: Atur anggaran harian menjadi ${rp(anggaranBaru)} (sekitar ${rp(perHariBaru)}/hari, turun ${rp(selisihHarian)}/hari dari ${rp(perHari)}/hari).`
+        : `Opsi 2: Anggaran harian saja belum cukup menutup selisih; pertimbangkan meninjau juga pengeluaran tetap (${rp(tetap)}).`);
+      aksi.push({ label: `Atur harian ${rp(anggaranBaru)}`, field: "anggaran", val: anggaranBaru });
+    }
+    if (plan.alokasi === 0 && plan.anggaran === 0) {
+      poin.push(`Selisih berasal dari pengeluaran tetap (${rp(tetap)}) yang melebihi total dana. Tinjau prioritas atau jadwal pembayaran tagihan tetap.`);
+    }
+  } else if (sisaGaji < 0) {
+    cls = "warn"; ikon = "lightbulb";
+    judul = `Melebihi gaji ${rp(-sisaGaji)}, tapi tertutup dana tambahan`;
+    poin.push(`Selisih terhadap gaji tertutup oleh saldo bawaan / pemasukan tambahan (${rp(danaTambahan)}). Masih ada sisa dana ${rp(sisaDana)} yang belum dialokasikan.`);
+    poin.push("Aman disimpan. Ke depannya, usahakan total rencana rutin tetap di bawah gaji pokok agar tidak terus bergantung pada saldo bawaan.");
+  } else {
+    judul = sisaDana === 0 ? "Rencana pas dengan total dana" : `Masih ada ${rp(sisaDana)} belum dialokasikan`;
+    if (sisaDana > 0) {
+      if (kurangTarget > 0) {
+        const tambah = Math.min(sisaDana, kurangTarget);
+        poin.push(`Target dana darurat masih kurang ${rp(kurangTarget)}. Anda bisa mengarahkan ${tambah === sisaDana ? "seluruh sisa" : rp(tambah)} ke alokasi dana darurat.`);
+        aksi.push({ label: "Alokasikan sisa ke darurat", field: "alokasi", val: plan.alokasi + tambah });
+      } else {
+        poin.push("Target dana darurat sudah tercapai. Sisa dana bisa disimpan sebagai cadangan tak terduga atau tujuan keuangan berikutnya.");
+      }
+    }
+    const pTetap = Math.round(tetap / totalDana * 100);
+    const pHarian = Math.round(plan.anggaran / totalDana * 100);
+    const pDarurat = Math.round(plan.alokasi / totalDana * 100);
+    poin.push(`Komposisi saat ini: tetap ${pTetap}%, harian ${pHarian}% (${rp(perHari)}/hari), dana darurat ${pDarurat}%.`);
+    if (pTetap > 50) poin.push("Tagihan tetap di atas 50% total dana—jaga bantalan kas agar lebih leluasa bila ada kebutuhan mendadak.");
+    if (plan.alokasi === 0) poin.push("Pertimbangkan menyisihkan 5–10% untuk dana darurat sebagai pengaman awal.");
+    else if (pDarurat < 10) poin.push("Sudah rutin menyisihkan dana darurat; jika ada ruang, naikkan bertahap menuju 10–20%.");
+    else poin.push(`Alokasi dana darurat (${pDarurat}%) sudah berada di porsi yang sehat.`);
+  }
+  return { cls, ikon, judul, ringkas, poin, aksi };
+}
+
+function tampilkanPanduanAnggaran(s) {
+  const anchor = $("#unallocated");
+  if (!anchor) return;
+  anchor.hidden = true;
+  let box = $("#budget-guide");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "budget-guide";
+    anchor.insertAdjacentElement("afterend", box);
+  }
+  const g = buatPanduanAnggaran(s, nilaiFormAnggaran(s));
+  box.className = "guide " + g.cls;
+  box.innerHTML = `
+    <div class="guide-head"><i data-lucide="${g.ikon}"></i><span>${esc(g.judul)}</span></div>
+    <p class="guide-meta">${esc(g.ringkas)}</p>
+    <ul>${g.poin.map(x => `<li>${esc(x)}</li>`).join("")}</ul>
+    ${g.aksi.length ? `<div class="row">${g.aksi.map(a =>
+      `<button type="button" class="btn sm" data-apply-field="${a.field}" data-apply-val="${a.val}">${esc(a.label)}</button>`).join("")}</div>` : ""}`;
+  icons();
+}
+
 function renderAnggaran(s) {
   const f = $("#budget-form"), p = s.p;
   if (!formKotor) {
@@ -407,11 +542,7 @@ function renderAnggaran(s) {
     f.hari.value = p.hari;
     for (const k of ["gaji", "anggaran", "alokasi", "saldoAwal"]) f[k].value = rp(p[k] || 0);
   }
-  const sisa = p.gaji - jumlah(s.tetap) - p.alokasi - p.anggaran;
-  $("#unallocated").className = "note " + (sisa < 0 ? "over" : "muted");
-  $("#unallocated").textContent = sisa < 0
-    ? `Rencana melebihi gaji sebesar ${rp(-sisa)}. Kurangi salah satu pos.`
-    : `Gaji ${rp(p.gaji)} dikurangi pengeluaran tetap ${rp(jumlah(s.tetap))}, dana darurat ${rp(p.alokasi)}, dan anggaran harian ${rp(p.anggaran)}. Belum dialokasikan: ${rp(sisa)}.`;
+  tampilkanPanduanAnggaran(s);
   $("#fixed-list").innerHTML = s.tetap.map(x => `<li>
       <input type="checkbox" data-paid="${esc(x.id)}" ${x.dibayar ? "checked" : ""} aria-label="Sudah dibayar: ${esc(x.nama)}">
       <span class="info"><b>${esc(x.nama)}</b><small>${x.dibayar ? "Sudah dibayar" : "Belum dibayar"}</small></span>
@@ -448,6 +579,9 @@ function evaluasi(s) {
   poin.push(hariBoros ? `${hariBoros} hari melebihi batas harian.` : "Tidak ada hari yang melebihi batas harian.");
   poin.push(s.setor >= s.p.alokasi ? `Alokasi dana darurat terpenuhi (${rp(s.setor)}).`
     : `Setoran dana darurat kurang ${rp(s.p.alokasi - s.setor)} dari rencana.`);
+  const totalDana = (s.p.saldoAwal || 0) + s.pemasukan;
+  const selisihRencana = totalDana - (jumlah(s.tetap) + s.p.alokasi + s.p.anggaran);
+  if (selisihRencana < 0) poin.push(`Rencana melebihi total dana ${rp(-selisihRencana)}; tetap fleksibel dicatat, pertimbangkan penyesuaian pos atau pemasukan tambahan.`);
   if (s.belumDibayar) poin.push(`Tagihan belum dibayar: ${rp(s.belumDibayar)}.`);
   const urut = periodeUrut(), i = urut.findIndex(x => x.id === s.p.id);
   if (i > 0) {
@@ -949,6 +1083,19 @@ function pasangNavigasi() {
 function pasangEvent() {
   document.addEventListener("click", e => {
     if (e.target === $("#more")) return $("#more").close();
+    const ap = e.target.closest("[data-apply-field]");
+    if (ap) {
+      if (!data.periods.length) return;
+      const f = $("#budget-form");
+      const field = ap.dataset.applyField;
+      if (f?.elements[field]) {
+        f.elements[field].value = rp(Number(ap.dataset.applyVal) || 0);
+        formKotor = true;
+        tampilkanPanduanAnggaran(hitung(periodeAktif()));
+        toast("Saran diterapkan ke form. Tekan Simpan anggaran jika sudah sesuai.");
+      }
+      return;
+    }
     const b = e.target.closest("[data-action]");
     if (!b) return;
     if (b.closest("#more")) $("#more").close();
@@ -957,8 +1104,19 @@ function pasangEvent() {
     AKSI[b.dataset.action]?.(b.dataset.id);
   });
   document.addEventListener("input", e => {
-    if (e.target.matches("[data-money]")) e.target.value = e.target.value.replace(/\D/g, "") ? rp(angka(e.target.value)) : "";
-    if (e.target.closest("#budget-form")) formKotor = true;
+    if (e.target.matches("[data-money]")) {
+      const bolehNegatif = e.target.name === "saldoAwal";
+      const raw = e.target.value.trim();
+      if (bolehNegatif && raw === "-") e.target.value = "-";
+      else {
+        const bersih = bolehNegatif ? raw : raw.replace(/-/g, "");
+        e.target.value = bersih.replace(/\D/g, "") ? rp(angka(bersih)) : "";
+      }
+    }
+    if (e.target.closest("#budget-form")) {
+      formKotor = true;
+      if (data.periods.length) tampilkanPanduanAnggaran(hitung(periodeAktif()));
+    }
     if (e.target.closest("#filters")) render();
   });
   document.addEventListener("change", e => {
@@ -976,9 +1134,13 @@ function pasangEvent() {
       alokasi: angka(f.alokasi.value), saldoAwal: angka(f.saldoAwal.value) };
     if (v.mulai > hariIni()) return toast("Tanggal mulai tidak boleh di masa depan.", true);
     if (sebelum && v.mulai <= sebelum.mulai) return toast("Tanggal mulai harus setelah periode sebelumnya.", true);
+    if (v.gaji < 0 || v.anggaran < 0 || v.alokasi < 0) return toast("Gaji, anggaran, dan alokasi tidak boleh negatif.", true);
     formKotor = false;
     simpanPeriode({ ...p, ...v });
-    toast("Anggaran disimpan.");
+    const sisaDana = (v.saldoAwal + v.gaji + jumlah(hitung(p).masukLain)) - (jumlah(p.tetap || []) + v.alokasi + v.anggaran);
+    toast(sisaDana < 0
+      ? `Anggaran disimpan (rencana melebihi dana ${rp(-sisaDana)} — lihat opsi penyesuaian di bawah).`
+      : "Anggaran disimpan.");
   });
   $("#backup-form").addEventListener("submit", e => {
     e.preventDefault();
