@@ -59,8 +59,9 @@
         <!-- DASHBOARD -->
         <section class="page" id="page-dashboard">
           <div id="dash-alert"></div>
-          <div class="hero" id="hero"></div>
-          <dl class="ledger" id="ledger"></dl>
+<div class="hero" id="hero"></div>
+<article class="panel" id="plot-panel"></article>
+<dl class="ledger" id="ledger"></dl>
           <div class="grid-2">
             <article class="panel"><h2>Alokasi rencana bulanan</h2><div class="chart"><canvas id="c-alokasi"></canvas></div></article>
             <article class="panel"><h2>Pengeluaran harian</h2><div class="chart"><canvas id="c-harian"></canvas></div></article>
@@ -203,7 +204,7 @@
   <div id="toasts" aria-live="polite"></div>
   <div id="loading" class="loading" hidden><span></span></div>
 
-  <script type="module" src="script.js?v=4"></script>
+  <link rel="stylesheet" href="style.css?v=5">
   <script>
     setTimeout(function () {
       if (!window.naralaReady) document.getElementById('gate-msg').textContent =
