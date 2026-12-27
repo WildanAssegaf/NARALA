@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="stylesheet" href="style.css?v=5">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/lucide@0.468.0/dist/umd/lucide.min.js"></script>
 </head>
@@ -59,9 +59,9 @@
         <!-- DASHBOARD -->
         <section class="page" id="page-dashboard">
           <div id="dash-alert"></div>
-<div class="hero" id="hero"></div>
-<article class="panel" id="plot-panel"></article>
-<dl class="ledger" id="ledger"></dl>
+          <div class="hero" id="hero"></div>
+          <article class="panel" id="plot-panel"></article>
+          <dl class="ledger" id="ledger"></dl>
           <div class="grid-2">
             <article class="panel"><h2>Alokasi rencana bulanan</h2><div class="chart"><canvas id="c-alokasi"></canvas></div></article>
             <article class="panel"><h2>Pengeluaran harian</h2><div class="chart"><canvas id="c-harian"></canvas></div></article>
@@ -204,7 +204,7 @@
   <div id="toasts" aria-live="polite"></div>
   <div id="loading" class="loading" hidden><span></span></div>
 
-  <link rel="stylesheet" href="style.css?v=5">
+  <script type="module" src="script.js?v=5"></script>
   <script>
     setTimeout(function () {
       if (!window.naralaReady) document.getElementById('gate-msg').textContent =
