@@ -4,6 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#12372A">
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icon-maskable-512.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="NARALA">
   <title>NARALA — Keuangan Keluarga</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='11' fill='%2312372A'/%3E%3Cpath d='M10 30V10h6l8 11V10h6v20h-6l-8-11v11z' fill='%23F6F3E9'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -162,6 +168,13 @@
 
         <!-- PENGATURAN -->
         <section class="page" id="page-pengaturan">
+          <article class="panel" id="install-panel" hidden>
+            <h2>Install aplikasi ke HP</h2>
+            <p class="muted">Pasang NARALA ke layar utama agar terbuka layar penuh seperti aplikasi asli.</p>
+            <div class="row">
+              <button type="button" class="btn primary" id="btn-install"><i data-lucide="download"></i>Install NARALA</button>
+            </div>
+          </article>
           <article class="panel">
             <div class="panel-head"><h2>Kategori</h2><button class="btn" data-action="add-cat"><i data-lucide="plus"></i>Tambah</button></div>
             <ul class="list" id="cat-list"></ul>
@@ -210,6 +223,38 @@
       if (!window.naralaReady) document.getElementById('gate-msg').textContent =
         'Aplikasi gagal dimuat. Periksa koneksi internet, lalu muat ulang halaman. Jalankan lewat server web, bukan file://';
     }, 12000);
+  </script>
+  <script>
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("sw.js").catch(err => console.warn("SW gagal:", err));
+      });
+    }
+
+    let deferredPrompt = null;
+    const installPanel = document.getElementById("install-panel");
+    const installBtn = document.getElementById("btn-install");
+
+    window.addEventListener("beforeinstallprompt", e => {
+      e.preventDefault();
+      deferredPrompt = e;
+      if (installPanel) installPanel.hidden = false;
+    });
+
+    if (installBtn) {
+      installBtn.addEventListener("click", async () => {
+        if (!deferredPrompt) return;
+        deferredPrompt.prompt();
+        const { outcome } = await deferredPrompt.userChoice;
+        if (outcome === "accepted" && installPanel) installPanel.hidden = true;
+        deferredPrompt = null;
+      });
+    }
+
+    window.addEventListener("appinstalled", () => {
+      deferredPrompt = null;
+      if (installPanel) installPanel.hidden = true;
+    });
   </script>
 </body>
 </html>
